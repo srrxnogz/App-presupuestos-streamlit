@@ -16,6 +16,8 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # Función auxiliar para la ruta de configuración
 def get_config_path():
     import sys
