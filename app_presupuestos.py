@@ -1,20 +1,4 @@
 import sys
-import asyncio
-import sniffio
-
-# --- PARCHE PARA PYTHON 3.14 + WINDOWS ---
-if sys.platform.startswith("win"):
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
-try:
-    loop = asyncio.get_event_loop()
-except RuntimeError:
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-sniffio.current_async_library = lambda: "asyncio"
-# -----------------------------------------
-
 import os
 import io
 import re
