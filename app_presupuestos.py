@@ -813,6 +813,11 @@ def main():
             st.markdown("### 📊 Resumen de Importes")
 
             subtotal = sum(p['cantidad'] * p['precio_unitario'] for p in st.session_state.partidas)
+            desc_val = subtotal * (st.session_state.datos_factura['descuento_pct'] / 100.0)
+            base_imp = subtotal - desc_val
+
+            iva_pct = 21.0 if st.session_state.datos_factura['con_iva'] else 0.0
+            cuota_iva = base_imp * (iva_pct / 100.0)
             total_fac = base_imp + cuota_iva
 
             st.metric("Base Imponible", f"{base_imp:,.2f} €")
