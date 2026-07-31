@@ -688,11 +688,24 @@ def main():
                 num_hojas = st.selectbox("Número de Hojas", [1, 2, 3, 4, 5, 6], index=1)
 
             perfil = st.selectbox("Perfilería / Sistema", [
-                "Kömmerling 76 mm MD (PVC)",
-                "Kömmerling EuroFutur Elegance (PVC)",
+                # Simer
+                "Simer A.55 RPT / 4800 (Practicable RPT)",
+                "Simer Serie 6000 (Corredera)",
+                "Simer Serie 5000 (Practicable Fría)",
+                "Simer Corredera Perimetral RPT",
+                # Galisur
+                "Galisur AR50 (Abatible RPT)",
+                "Galisur AR60 (Abatible RPT alta eficiencia)",
+                "Galisur GP-R62 / GP-R72 (Abatible RPT)",
+                "Galisur GP-40 / GP-45 (Abatible Fría)",
+                "Galisur CR60 (Corredera Panorámica RPT)",
+                "Galisur C60 (Corredera Básica)",
+                # Otras Marcas / Histórico
                 "Cortizo Cor-70 Industrial (Aluminio RPT)",
                 "Cortizo Cor-60 (Aluminio RPT)",
                 "Cortizo 4200 Corredera (Aluminio)",
+                "Kömmerling 76 mm MD (PVC)",
+                "Kömmerling EuroFutur Elegance (PVC)",
                 "Schüco Living 82 (PVC)",
                 "Schüco AWS 70.HI (Aluminio RPT)",
                 "Veka Softline 70 / 82 (PVC)",
