@@ -116,10 +116,11 @@ COLOR_MAP = {
     "Crema / Hueso (RAL 9001)": {"hex": "#FEF3C7", "border": "#FDE68A", "text": "#451A03"}
 }
 
-def generar_croquis_2d(ancho_mm, alto_mm, tipo_apertura="Corredera", color_nombre="Blanco", num_hojas=2, con_travesano=False):
+def generar_croquis_2d(ancho_mm, alto_mm, tipo_apertura="Practicable", color_nombre="Blanco", 
+                       num_hojas=2, con_travesano=False, con_persiana=False, es_oscilobatiente=False, orientaciones_hojas=None):
     """
     Genera una imagen PIL con el croquis técnico 2D paramétrico de la ventana o balconera.
-    Incluye marco exterior, hojas, cristal reflectante, manetillas, líneas de apertura y cotas mm.
+    Incluye marco exterior, hojas, cristal reflectante, manetillas, líneas de apertura, persiana, oscilobatiente y cotas mm.
     """
     canvas_w, canvas_h = 700, 700
     img = PILImage.new("RGBA", (canvas_w, canvas_h), (255, 255, 255, 255))
@@ -156,8 +157,20 @@ def generar_croquis_2d(ancho_mm, alto_mm, tipo_apertura="Corredera", color_nombr
     fill_profile = profile_info["hex"]
     border_profile = profile_info["border"]
 
-    # 1. MARCO EXTERIOR
+    # 1. MARCO EXTERIOR Y PERSIANA
     marco_thick = max(14, int(min(win_w, win_h) * 0.05))
+    
+    if con_persiana:
+        shutter_h = max(40, int(win_h * 0.15))
+        win_h = win_h - shutter_h
+        y0_win = y0 + shutter_h
+        draw.rectangle([x0, y0, x1, y0_win], fill="#F1F5F9", outline="#94A3B8", width=2)
+        num_lamas = 5
+        for l in range(1, num_lamas):
+            ly = y0 + (shutter_h / num_lamas) * l
+            draw.line([x0, ly, x1, ly], fill="#CBD5E1", width=1)
+        y0 = y0_win
+    
     draw.rectangle([x0, y0, x1, y1], fill=fill_profile, outline=border_profile, width=3)
 
     # Hueco interior del marco
@@ -169,24 +182,22 @@ def generar_croquis_2d(ancho_mm, alto_mm, tipo_apertura="Corredera", color_nombr
     draw.rectangle([ix0, iy0, ix1, iy1], outline=border_profile, width=2)
 
     # DIBUJO DE HOJAS Y CRISTAL SEGÚN TIPO
-    glass_color = (219, 234, 254, 255) # Azul translúcido claro #DBEAFE
     glass_border = (147, 197, 253, 255)
 
     def draw_glass_pane(gx0, gy0, gx1, gy1):
-        # Cristal
-        draw.rectangle([gx0, gy0, gx1, gy1], fill=glass_color, outline=glass_border, width=2)
-        # Reflejo técnico en diagonal
-        gw = gx1 - gx0
-        gh = gy1 - gy0
-        if gw > 20 and gh > 20:
-            # Trazo 1 reflejo
-            rx0 = gx0 + gw * 0.15
-            ry0 = gy0 + gh * 0.15
-            rx1 = gx0 + gw * 0.45
-            ry1 = gy0 + gh * 0.85
-            draw.line([rx0, ry1, rx1, ry0], fill=(255, 255, 255, 200), width=4)
-            # Trazo 2 reflejo paralelo
-            draw.line([rx0 + gw*0.1, ry1, rx1 + gw*0.1, ry0], fill=(255, 255, 255, 150), width=2)
+        # Dibujar gradiente simple de arriba a abajo para el cristal
+        gw = int(gx1 - gx0)
+        gh = int(gy1 - gy0)
+        if gw > 0 and gh > 0:
+            for y in range(gh):
+                # Interpolar de gris/azulado claro a blanco
+                ratio = y / float(gh)
+                r = int(220 + (255 - 220) * ratio)
+                g = int(230 + (255 - 230) * ratio)
+                b = int(240 + (255 - 240) * ratio)
+                draw.line([(gx0, gy0 + y), (gx1, gy0 + y)], fill=(r, g, b, 255), width=1)
+        # Borde del cristal
+        draw.rectangle([gx0, gy0, gx1, gy1], outline=glass_border, width=2)
 
     def draw_handle(hx, hy, side="left"):
         # Manetilla ergonomica
@@ -218,34 +229,59 @@ def generar_croquis_2d(ancho_mm, alto_mm, tipo_apertura="Corredera", color_nombr
             draw_glass_pane(ix0 + hoja_thick, iy0 + hoja_thick, ix1 - hoja_thick, iy1 - hoja_thick)
         draw_handle(ix1 - hoja_thick/2, iy0 + (iy1 - iy0)*0.5, side="left")
 
-    elif "Abatible" in tipo_apertura or "Oscilobatiente" in tipo_apertura:
+    elif tipo_apertura in ["Practicable", "Abatible"]:
         w_hoja = (ix1 - ix0) / num_hojas
         mid_y = (iy0 + iy1) / 2
+        
+        # Fallback por si no se especifica
+        if not orientaciones_hojas or len(orientaciones_hojas) != num_hojas:
+            orientaciones_hojas = ["Izquierda"] * num_hojas
+            
         for i in range(num_hojas):
             hx0 = ix0 + i * w_hoja
             hx1 = hx0 + w_hoja
             draw.rectangle([hx0, iy0, hx1, iy1], fill=fill_profile, outline=border_profile, width=2)
             draw_glass_pane(hx0 + hoja_thick, iy0 + hoja_thick, hx1 - hoja_thick, iy1 - hoja_thick)
             
-            if i < num_hojas / 2.0:
-                draw.line([hx1, iy0, hx0 + hoja_thick, mid_y], fill="#64748B", width=2)
-                draw.line([hx1, iy1, hx0 + hoja_thick, mid_y], fill="#64748B", width=2)
-                if tipo_apertura == "Oscilobatiente" and i == 0:
-                    draw.line([hx0, iy1, (hx0+hx1)/2, iy0 + hoja_thick], fill="#0284C7", width=2)
-                    draw.line([hx1, iy1, (hx0+hx1)/2, iy0 + hoja_thick], fill="#0284C7", width=2)
-            else:
-                draw.line([hx0, iy0, hx1 - hoja_thick, mid_y], fill="#64748B", width=2)
-                draw.line([hx0, iy1, hx1 - hoja_thick, mid_y], fill="#64748B", width=2)
-                if tipo_apertura == "Oscilobatiente" and i == num_hojas - 1:
-                    draw.line([hx0, iy1, (hx0+hx1)/2, iy0 + hoja_thick], fill="#0284C7", width=2)
-                    draw.line([hx1, iy1, (hx0+hx1)/2, iy0 + hoja_thick], fill="#0284C7", width=2)
-                    
-            if num_hojas % 2 != 0:
-                if i == num_hojas // 2:
+            ori = orientaciones_hojas[i]
+            
+            if ori == "Fija":
+                # Si es fija, no dibujamos líneas de apertura ni maneta
+                continue
+            
+            # 1. Dibujo de apertura horizontal (Practicable) o Oscilobatiente
+            if tipo_apertura == "Practicable" or es_oscilobatiente:
+                if ori == "Izquierda":
+                    # Bisagras a la Izquierda (hx0), Maneta a la Derecha (hx1) -> Vértice apunta a hx1
+                    draw.line([hx0, iy0, hx1, mid_y], fill="#64748B", width=2)
+                    draw.line([hx0, iy1, hx1, mid_y], fill="#64748B", width=2)
+                elif ori == "Derecha":
+                    # Bisagras a la Derecha (hx1), Maneta a la Izquierda (hx0) -> Vértice apunta a hx0
+                    draw.line([hx1, iy0, hx0, mid_y], fill="#64748B", width=2)
+                    draw.line([hx1, iy1, hx0, mid_y], fill="#64748B", width=2)
+            
+            # 2. Dibujo de apertura vertical (Abatible inclinada) o Oscilobatiente
+            if tipo_apertura == "Abatible" or es_oscilobatiente:
+                # Si es practicable + oscilobatiente y le han puesto izquierda/derecha, la batiente la hacemos desde arriba
+                if ori in ["Izquierda", "Derecha", "Arriba"]:
+                    # Abre desde arriba (bisagras abajo, vértice arriba)
+                    draw.line([hx0, iy1, (hx0+hx1)/2, iy0], fill="#0284C7", width=2)
+                    draw.line([hx1, iy1, (hx0+hx1)/2, iy0], fill="#0284C7", width=2)
+                elif ori == "Abajo":
+                    # Abre desde abajo (bisagras arriba, vértice abajo)
+                    draw.line([hx0, iy0, (hx0+hx1)/2, iy1], fill="#0284C7", width=2)
+                    draw.line([hx1, iy0, (hx0+hx1)/2, iy1], fill="#0284C7", width=2)
+
+            # Dibujo de las manetas
+            if ori == "Izquierda" or ori == "Arriba":
+                # Si la siguiente hoja es "Derecha", omitimos esta maneta para no dibujar 2.
+                # La dibujará la hoja Derecha (sesgando la maneta a la hoja derecha como pide el usuario).
+                if i < num_hojas - 1 and orientaciones_hojas[i+1] == "Derecha":
+                    pass
+                else:
                     draw_handle(hx1 - hoja_thick/2, mid_y, side="left")
-            else:
-                if i == (num_hojas // 2) - 1:
-                    draw_handle(hx1 + hoja_thick/2, mid_y, side="right")
+            elif ori == "Derecha" or ori == "Abajo":
+                draw_handle(hx0 + hoja_thick/2, mid_y, side="right")
 
     elif tipo_apertura == "Corredera":
         if num_hojas == 1:
@@ -460,13 +496,31 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
         img_buffer.seek(0)
         rl_croquis = RLImage(img_buffer, width=80, height=80)
 
+        complementos = []
+        if item.get('con_persiana', False):
+            complementos.append("Cajón de Persiana")
+        if item.get('es_oscilobatiente', False):
+            complementos.append("Oscilobatiente")
+            
+        comp_str = f"<br/>• <b>Complementos:</b> {', '.join(complementos)}" if complementos else ""
+        
+        or_hojas = item.get('orientaciones_hojas', [])
+        if or_hojas and item['tipo'] in ["Practicable", "Abatible"]:
+            if item.get('num_hojas', 2) == 1:
+                or_str = or_hojas[0]
+            else:
+                or_str = ", ".join([f"H{i+1}: {ori}" for i, ori in enumerate(or_hojas)])
+            orientacion_str = f"<br/>• <b>Orientación:</b> {or_str}"
+        else:
+            orientacion_str = ""
+
         desc_text = f"""
         <b>{item['concepto']}</b><br/>
         • <b>Tipo:</b> {item['tipo']} ({item.get('num_hojas', 2)} hojas)<br/>
         • <b>Medidas:</b> {int(item['ancho'])} x {int(item['alto'])} mm<br/>
         • <b>Perfilería:</b> {item['perfil']}<br/>
         • <b>Vidrio:</b> {item['vidrio']}<br/>
-        • <b>Color:</b> {item['color']}
+        • <b>Color:</b> {item['color']}{comp_str}{orientacion_str}
         """
 
         importe_total = item['cantidad'] * item['precio_unitario']
@@ -552,8 +606,23 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
 # ------------------------------------------------------------------
 def main():
     config_file = get_config_path()
+    CACHE_FILE = "cache_presupuesto.json"
 
-    # Inicialización de Session State
+    # Cargar caché si existe (solo la primera vez que se carga la sesión)
+    if 'cache_cargada' not in st.session_state:
+        st.session_state.cache_cargada = True
+        if os.path.exists(CACHE_FILE):
+            try:
+                with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                    cache_data = json.load(f)
+                    if "partidas" in cache_data:
+                        st.session_state.partidas = cache_data["partidas"]
+                    if "datos_factura" in cache_data:
+                        st.session_state.datos_factura = cache_data["datos_factura"]
+            except Exception:
+                pass
+
+    # Inicialización de Session State (si no había caché)
     if 'partidas' not in st.session_state:
         st.session_state.partidas = []
 
@@ -656,11 +725,36 @@ def main():
                 ["Transferencia Bancaria", "Pagare / Cheque", "Contado / Efectivo", "Domiciliación Bancaria", "Bizum", "Giro Bancario"],
                 index=["Transferencia Bancaria", "Pagare / Cheque", "Contado / Efectivo", "Domiciliación Bancaria", "Bizum", "Giro Bancario"].index(st.session_state.datos_factura.get('forma_pago', 'Transferencia Bancaria'))
             )
-            if st.button("🧹 Limpiar Datos del Cliente"):
-                st.session_state.datos_factura['cliente_nombre'] = ""
-                st.session_state.datos_factura['cliente_nif'] = ""
-                st.session_state.datos_factura['cliente_direccion'] = ""
-                st.rerun()
+            col_btn1, col_btn2 = st.columns(2)
+            with col_btn1:
+                if st.button("🧹 Limpiar Datos del Cliente", use_container_width=True):
+                    st.session_state.datos_factura['cliente_nombre'] = ""
+                    st.session_state.datos_factura['cliente_nif'] = ""
+                    st.session_state.datos_factura['cliente_direccion'] = ""
+                    st.rerun()
+            with col_btn2:
+                if st.button("🗑️ Nuevo Presupuesto (Todo)", type="primary", use_container_width=True):
+                    st.session_state.confirmar_borrado = True
+                    
+            if st.session_state.get('confirmar_borrado', False):
+                st.warning("⚠️ ¿Estás seguro? Perderás todas las partidas y datos del cliente actual.")
+                col_y, col_n = st.columns(2)
+                with col_y:
+                    if st.button("✔️ Sí, Borrar Todo", type="primary", use_container_width=True):
+                        st.session_state.partidas = []
+                        if 'datos_factura' in st.session_state:
+                            del st.session_state['datos_factura']
+                        if 'CACHE_FILE' in locals() and os.path.exists(CACHE_FILE):
+                            try:
+                                os.remove(CACHE_FILE)
+                            except:
+                                pass
+                        st.session_state.confirmar_borrado = False
+                        st.rerun()
+                with col_n:
+                    if st.button("❌ Cancelar", use_container_width=True):
+                        st.session_state.confirmar_borrado = False
+                        st.rerun()
 
     # --------------------------------------------------
     # TAB 2: PARTIDAS & CROQUIS 2D
@@ -683,11 +777,11 @@ def main():
 
             col_tp1, col_tp2 = st.columns(2)
             with col_tp1:
-                tipo = st.selectbox("Tipo Apertura", ["Corredera", "Abatible", "Oscilobatiente", "Fijo", "Balconera"])
+                tipo = st.selectbox("Tipo Apertura", ["Practicable", "Corredera", "Abatible", "Fijo", "Balconera"])
             with col_tp2:
                 num_hojas = st.selectbox("Número de Hojas", [1, 2, 3, 4, 5, 6], index=1)
 
-            perfil = st.selectbox("Perfilería / Sistema", [
+            opciones_perfil = [
                 # Simer
                 "Simer A.55 RPT / 4800 (Practicable RPT)",
                 "Simer Serie 6000 (Corredera)",
@@ -714,10 +808,19 @@ def main():
                 "Strugal S45 / S52 (Aluminio RPT)",
                 "Technal Soleal (Aluminio RPT)",
                 "Alumafel Mono-Rail (Aluminio)",
-                "Serie Europea Genérica (Aluminio)"
-            ])
+                "Serie Europea Genérica (Aluminio)",
+                "-- Escribir manualmente --"
+            ]
+            perfil_sel = st.selectbox("Perfilería / Sistema", opciones_perfil)
+            if perfil_sel == "-- Escribir manualmente --":
+                perfil = st.text_input("Escribe el nombre del perfil / sistema:")
+            else:
+                perfil = perfil_sel
 
-            vidrio = st.selectbox("Tipo de Vidrio", [
+            opciones_vidrio = [
+                "Climalit 4/6/4", "Climalit 4/8/4", "Climalit 4/10/4", "Climalit 4/12/4", "Climalit 4/14/4", "Climalit 4/16/4", "Climalit 4/18/4",
+                "Guardian Sun 4/6/4", "Guardian Sun 4/8/4", "Guardian Sun 4/10/4", "Guardian Sun 4/12/4", "Guardian Sun 4/14/4", "Guardian Sun 4/16/4", "Guardian Sun 4/18/4",
+                "Planitherm 4S",
                 "4/16/4 Climalit Planitherm (Bajo Emisivo)",
                 "4/16/4 Climalit Estandar",
                 "4/14/4 Bajo Emisivo Argón",
@@ -726,11 +829,51 @@ def main():
                 "4/20/4 Control Solar (Guardian Sun)",
                 "6/16/6 Acústico Silhouette",
                 "Translúcido / Carglass 4mm",
-                "Vidrio Simple 4mm / 6mm"
-            ])
+                "Vidrio Simple 4mm / 6mm",
+                "-- Escribir manualmente --"
+            ]
+            vidrio_sel = st.selectbox("Tipo de Vidrio", opciones_vidrio)
+            if vidrio_sel == "-- Escribir manualmente --":
+                vidrio = st.text_input("Escribe el tipo de vidrio:")
+            else:
+                vidrio = vidrio_sel
 
-            color = st.selectbox("Color Perfilería", list(COLOR_MAP.keys()), index=0)
+            opciones_color = list(COLOR_MAP.keys()) + ["-- Escribir manualmente --"]
+            color_sel = st.selectbox("Color Perfilería", opciones_color, index=0)
+            if color_sel == "-- Escribir manualmente --":
+                color_texto = st.text_input("Escribe el color (Ej: RAL 7016):")
+                # Fallback to white for drawing if custom color
+                color_dibujo = "Blanco" 
+                color_final = color_texto
+            else:
+                color_dibujo = color_sel
+                color_final = color_sel
+
             con_travesano = st.checkbox("Incluir Travesaño Central (para balconeras/ventanas altas)")
+            con_persiana = st.checkbox("Con Persiana")
+            es_oscilobatiente = st.checkbox("Oscilobatiente") if tipo == "Practicable" else False
+            
+            orientaciones_hojas = []
+            if tipo in ["Practicable", "Abatible"]:
+                st.markdown("#### Orientación por Hoja")
+                cols_hojas = st.columns(num_hojas)
+                opciones_ori = ["Izquierda", "Derecha", "Fija"] if tipo == "Practicable" else ["Arriba", "Abajo", "Fija"]
+                
+                # Para un efecto más natural, en 2 hojas sugerimos Izquierda/Derecha por defecto
+                defaults_2hojas = ["Izquierda", "Derecha"] if tipo == "Practicable" else ["Arriba", "Arriba"]
+                
+                for i in range(num_hojas):
+                    with cols_hojas[i]:
+                        def_idx = 0
+                        if num_hojas == 2:
+                            def_idx = opciones_ori.index(defaults_2hojas[i])
+                        elif num_hojas > 2:
+                            # Por defecto, pares derecha, impares izquierda para practicable
+                            if tipo == "Practicable":
+                                def_idx = opciones_ori.index("Derecha" if i % 2 != 0 else "Izquierda")
+                                
+                        ori = st.radio(f"Hoja {i+1}", opciones_ori, index=def_idx, key=f"ori_hoja_{i}")
+                        orientaciones_hojas.append(ori)
 
             col_p1, col_p2 = st.columns(2)
             with col_p1:
@@ -747,10 +890,13 @@ def main():
                     "num_hojas": num_hojas,
                     "perfil": perfil,
                     "vidrio": vidrio,
-                    "color": color,
+                    "color": color_final,
                     "cantidad": cant,
                     "precio_unitario": precio_u,
-                    "con_travesano": con_travesano
+                    "con_travesano": con_travesano,
+                    "con_persiana": con_persiana,
+                    "es_oscilobatiente": es_oscilobatiente,
+                    "orientaciones_hojas": orientaciones_hojas
                 })
                 st.success("Partida añadida correctamente.")
 
@@ -760,9 +906,12 @@ def main():
                 ancho_mm=ancho,
                 alto_mm=alto,
                 tipo_apertura=tipo,
-                color_nombre=color,
+                color_nombre=color_dibujo,
                 num_hojas=num_hojas,
-                con_travesano=con_travesano
+                con_travesano=con_travesano,
+                con_persiana=con_persiana,
+                es_oscilobatiente=es_oscilobatiente,
+                orientaciones_hojas=orientaciones_hojas
             )
             st.image(img_croquis, caption=f"Croquis Técnico Vectorial: {ancho} x {alto} mm - {tipo}", use_container_width=True)
 
@@ -898,6 +1047,21 @@ def main():
     except Exception:
         pass
 
+    # ==================================================
+    # AUTOGUARDADO EN CACHÉ AL FINAL DE LA EJECUCIÓN
+    # ==================================================
+    # Guardamos los datos de la sesión actual en el archivo JSON
+    # Esto ocurre al final de CADA rerun de Streamlit, asegurando que cualquier cambio se guarde.
+    CACHE_FILE = "cache_presupuesto.json"
+    try:
+        cache_data = {
+            "partidas": st.session_state.partidas,
+            "datos_factura": st.session_state.datos_factura
+        }
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache_data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        st.sidebar.error(f"Error guardando caché temporal: {e}")
 
 if __name__ == "__main__":
     main()
