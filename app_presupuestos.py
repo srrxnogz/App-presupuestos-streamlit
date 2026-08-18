@@ -7,6 +7,7 @@ import json
 import fitz
 from datetime import date, timedelta
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image as PILImage, ImageDraw, ImageFont
 
 from reportlab.lib.pagesizes import A4
@@ -24,6 +25,190 @@ def get_config_path():
     if getattr(sys, 'frozen', False):
         return os.path.join(os.path.dirname(sys.executable), "config_datos.json")
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "config_datos.json")
+
+HISTORIAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "historial.json")
+
+# ------------------------------------------------------------------
+# FUNCIONES DE HISTORIAL
+# ------------------------------------------------------------------
+def cargar_historial():
+    if os.path.exists(HISTORIAL_FILE):
+        try:
+            with open(HISTORIAL_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return []
+
+def guardar_en_historial(datos_factura, partidas):
+    historial = cargar_historial()
+    entrada = {
+        "n_factura": datos_factura.get("n_factura", ""),
+        "cliente_nombre": datos_factura.get("cliente_nombre", ""),
+        "fecha": datos_factura.get("fecha", ""),
+        "datos_factura": dict(datos_factura),
+        "partidas": list(partidas)
+    }
+    # Reemplazar si ya existe mismo número de documento
+    historial = [h for h in historial if h.get("n_factura") != entrada["n_factura"]]
+    historial.append(entrada)
+    # Ordenar: por cliente, luego por número de documento
+    historial.sort(key=lambda h: (h.get("cliente_nombre", "").lower(), h.get("n_factura", "")))
+    try:
+        with open(HISTORIAL_FILE, "w", encoding="utf-8") as f:
+            json.dump(historial, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        return False
+
+def eliminar_del_historial(n_factura):
+    historial = cargar_historial()
+    historial = [h for h in historial if h.get("n_factura") != n_factura]
+    try:
+        with open(HISTORIAL_FILE, "w", encoding="utf-8") as f:
+            json.dump(historial, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+# ------------------------------------------------------------------
+# GENERADOR DE FACTURA FISCAL (SIN CROQUIS)
+# ------------------------------------------------------------------
+def generar_pdf_factura_fiscal(datos_factura, partidas, n_factura_fiscal):
+    """PDF simplificado sin croquis, orientado a contabilidad y Agencia Tributaria."""
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4,
+        leftMargin=40, rightMargin=40, topMargin=40, bottomMargin=40
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle('FT', parent=styles['Heading1'], fontSize=18, leading=22,
+                                  textColor=colors.HexColor('#0F172A'), fontName='Helvetica-Bold')
+    header_style = ParagraphStyle('FH', fontSize=9, leading=13, textColor=colors.HexColor('#334155'))
+    cell_style = ParagraphStyle('FC', fontSize=8.5, leading=12, textColor=colors.HexColor('#1E293B'))
+    cell_bold = ParagraphStyle('FCB', fontSize=8.5, leading=12, textColor=colors.HexColor('#0F172A'),
+                                fontName='Helvetica-Bold')
+    story = []
+
+    # Cabecera: logo/empresa + datos factura
+    logo_path = os.path.join(APP_DIR, "logo_empresa.jpg")
+    if os.path.exists(logo_path):
+        try:
+            logo_img = RLImage(logo_path, width=145, height=80)
+        except Exception:
+            logo_img = Paragraph(f"<b>{datos_factura['emisor_nombre']}</b>", title_style)
+    else:
+        logo_img = Paragraph(f"<b>{datos_factura['emisor_nombre']}</b>", title_style)
+
+    con_iva = datos_factura.get('con_iva', True)
+    factura_info = f"""
+    <font color="#0F172A" size="15"><b>FACTURA</b></font><br/><br/>
+    <b>Nº Factura:</b> {n_factura_fiscal}<br/>
+    <b>Fecha:</b> {datos_factura.get('fecha','')}<br/>
+    <b>Vencimiento:</b> {datos_factura.get('vencimiento','')}<br/>
+    <b>Régimen IVA:</b> {"Con IVA (21%)" if con_iva else "Sin IVA (ISP / Exento)"}
+    """
+    h_data = [[logo_img, Paragraph(factura_info, header_style)]]
+    t_h = Table(h_data, colWidths=[310, 200])
+    t_h.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'TOP'), ('ALIGN', (1,0), (1,0), 'RIGHT')]))
+    story.append(t_h)
+    story.append(Spacer(1, 12))
+
+    # Bloques Emisor / Cliente
+    emisor = f"""<b>EMISOR</b><br/>
+    <b>{datos_factura.get('emisor_nombre','')}</b><br/>
+    NIF: {datos_factura.get('emisor_nif','')}<br/>
+    {datos_factura.get('emisor_direccion','')}<br/>
+    Tel: {datos_factura.get('emisor_telefono','')}<br/>
+    IBAN: {datos_factura.get('emisor_iban','')}"""
+    cliente = f"""<b>CLIENTE</b><br/>
+    <b>{datos_factura.get('cliente_nombre','')}</b><br/>
+    NIF/CIF: {datos_factura.get('cliente_nif','')}<br/>
+    {datos_factura.get('cliente_direccion','')}"""
+    bl_data = [[Paragraph(emisor, header_style), Paragraph(cliente, header_style)]]
+    t_bl = Table(bl_data, colWidths=[255, 255])
+    t_bl.setStyle(TableStyle([
+        ('BACKGROUND', (0,0), (0,0), colors.HexColor('#F8FAFC')),
+        ('BACKGROUND', (1,0), (1,0), colors.HexColor('#F1F5F9')),
+        ('BOX', (0,0), (0,0), 0.5, colors.HexColor('#CBD5E1')),
+        ('BOX', (1,0), (1,0), 0.5, colors.HexColor('#CBD5E1')),
+        ('PADDING', (0,0), (-1,-1), 8), ('VALIGN', (0,0), (-1,-1), 'TOP'),
+    ]))
+    story.append(t_bl)
+    story.append(Spacer(1, 16))
+
+    # Tabla de líneas de factura (SIN CROQUIS)
+    hdrs = [
+        Paragraph("<font color='white'><b>Nº</b></font>", cell_bold),
+        Paragraph("<font color='white'><b>Descripción del Producto / Servicio</b></font>", cell_bold),
+        Paragraph("<font color='white'><b>Ud.</b></font>", cell_bold),
+        Paragraph("<font color='white'><b>P. Unit. (€)</b></font>", cell_bold),
+        Paragraph("<font color='white'><b>Total (€)</b></font>", cell_bold),
+    ]
+    rows = [hdrs]
+    subtotal = 0.0
+    for idx, item in enumerate(partidas, start=1):
+        importe = item['cantidad'] * item['precio_unitario']
+        subtotal += importe
+        desc = f"<b>{item['concepto']}</b><br/>{item.get('tipo','')}, {item.get('num_hojas',2)}H, {int(item.get('ancho',0))}x{int(item.get('alto',0))} mm | {item.get('perfil','')} | {item.get('vidrio','')} | {item.get('color','')}"
+        rows.append([
+            Paragraph(str(idx), cell_style),
+            Paragraph(desc, cell_style),
+            Paragraph(str(item['cantidad']), cell_style),
+            Paragraph(f"{item['precio_unitario']:,.2f}", cell_style),
+            Paragraph(f"{importe:,.2f}", cell_bold),
+        ])
+    t_items = Table(rows, colWidths=[25, 305, 35, 65, 80])
+    t_items.setStyle(TableStyle([
+        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#0F172A')),
+        ('GRID', (0,0), (-1,-1), 0.4, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0,0), (-1,-1), 6),
+        ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+        ('ALIGN', (2,1), (-1,-1), 'RIGHT'),
+    ]))
+    story.append(t_items)
+    story.append(Spacer(1, 12))
+
+    # Totales
+    desc_pct = datos_factura.get('descuento_pct', 0.0)
+    desc_val = subtotal * (desc_pct / 100.0)
+    base = subtotal - desc_val
+    iva_pct = 21.0 if con_iva else 0.0
+    cuota = base * (iva_pct / 100.0)
+    total = base + cuota
+
+    tot_rows = []
+    if desc_pct > 0:
+        tot_rows.append([Paragraph("Subtotal:", cell_style), Paragraph(f"{subtotal:,.2f} €", cell_style)])
+        tot_rows.append([Paragraph(f"Descuento ({desc_pct}%):", cell_style), Paragraph(f"-{desc_val:,.2f} €", cell_style)])
+    tot_rows.append([Paragraph("<b>Base Imponible:</b>", cell_style), Paragraph(f"<b>{base:,.2f} €</b>", cell_bold)])
+    tot_rows.append([Paragraph(f"<b>IVA ({int(iva_pct)}%):</b>", cell_style), Paragraph(f"{cuota:,.2f} €", cell_bold)])
+    tot_rows.append([Paragraph("<font size='11'><b>TOTAL FACTURA:</b></font>", cell_bold), Paragraph(f"<font size='11'><b>{total:,.2f} €</b></font>", cell_bold)])
+    t_tot = Table(tot_rows, colWidths=[150, 110])
+    t_tot.setStyle(TableStyle([
+        ('ALIGN', (0,0), (-1,-1), 'RIGHT'), ('PADDING', (0,0), (-1,-1), 5),
+        ('BACKGROUND', (0,-1), (-1,-1), colors.HexColor('#F1F5F9')),
+        ('BOX', (0,0), (-1,-1), 0.5, colors.HexColor('#CBD5E1')),
+    ]))
+    wrapper = Table([[Paragraph("", header_style), t_tot]], colWidths=[250, 260])
+    wrapper.setStyle(TableStyle([('ALIGN', (1,0), (1,0), 'RIGHT')]))
+    story.append(wrapper)
+    story.append(Spacer(1, 16))
+
+    # Pie legal
+    forma_pago = datos_factura.get('forma_pago', 'Transferencia Bancaria')
+    iban = datos_factura.get('emisor_iban', '')
+    legal_isp = "* Operación sujeta y exenta del IVA por inversión del sujeto pasivo (Art. 84.Uno.2º Ley 37/1992). El destinatario es el sujeto pasivo." if not con_iva else ""
+    pie = f"""<b>CONDICIONES DE PAGO:</b><br/>
+    Forma de pago: {forma_pago} | IBAN: <b>{iban}</b><br/>
+    En cumplimiento de la Ley 37/1992 del IVA y el Real Decreto 1619/2012 sobre obligaciones de facturación.<br/>
+    {legal_isp}"""
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor('#CBD5E1'), spaceAfter=8))
+    story.append(Paragraph(pie, header_style))
+
+    doc.build(story)
+    buffer.seek(0)
+    return buffer.getvalue()
+
 # ------------------------------------------------------------------
 # CONFIGURACIÓN DE PÁGINA STREAMLIT
 # ------------------------------------------------------------------
@@ -95,8 +280,53 @@ st.markdown("""
         padding: 18px;
         margin-bottom: 15px;
     }
+    /* Ocultar completamente 'Press Enter to apply' e instrucciones de inputs en Streamlit */
+    [data-testid="InputInstructions"],
+    div[data-testid="InputInstructions"],
+    span[data-testid="InputInstructions"],
+    .stTextInput [data-testid="InputInstructions"],
+    .stNumberInput [data-testid="InputInstructions"],
+    .stTextArea [data-testid="InputInstructions"],
+    div[data-testid="stTextInputInstructions"],
+    div[data-testid="stNumberInputInstructions"],
+    div[data-testid="stTextAreaInstructions"],
+    div[data-baseweb="input"] ~ div,
+    div[data-baseweb="base-input"] ~ div {
+        display: none !important;
+        visibility: hidden !important;
+        height: 0px !important;
+        min-height: 0px !important;
+        max-height: 0px !important;
+        margin: 0px !important;
+        padding: 0px !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+    }
 </style>
 """, unsafe_allow_html=True)
+
+# Inyectar script JS para eliminar "Enter to apply" y guardar cada pulsación de tecla
+st.html("""
+<script>
+// Escuchar cada carácter tecleado en tiempo real
+document.addEventListener('input', function(e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+        const inst = document.querySelectorAll('[data-testid="InputInstructions"]');
+        inst.forEach(el => { 
+            el.style.display = 'none'; 
+            el.style.visibility = 'hidden';
+            el.style.opacity = '0'; 
+        });
+        try {
+            const formData = JSON.parse(localStorage.getItem('alexsa_presupuesto_realtime') || '{}');
+            const key = e.target.getAttribute('aria-label') || e.target.id || e.target.name || 'input';
+            formData[key] = e.target.value;
+            localStorage.setItem('alexsa_presupuesto_realtime', JSON.stringify(formData));
+        } catch(err) {}
+    }
+}, true);
+</script>
+""")
 
 
 # ------------------------------------------------------------------
@@ -410,7 +640,7 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
     logo_path = os.path.join(APP_DIR, "logo_empresa.jpg")
     if os.path.exists(logo_path):
         try:
-            logo_img = RLImage(logo_path, width=140, height=55)
+            logo_img = RLImage(logo_path, width=145, height=80)
         except Exception:
             logo_img = Paragraph(f"<b>{datos_factura['emisor_nombre']}</b>", title_style)
     else:
@@ -489,7 +719,10 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
             tipo_apertura=item['tipo'],
             color_nombre=item['color'],
             num_hojas=item.get('num_hojas', 2),
-            con_travesano=item.get('con_travesano', False)
+            con_travesano=item.get('con_travesano', False),
+            con_persiana=item.get('con_persiana', False),
+            es_oscilobatiente=item.get('es_oscilobatiente', False),
+            orientaciones_hojas=item.get('orientaciones_hojas', None)
         )
         img_buffer = io.BytesIO()
         pil_croquis.save(img_buffer, format='PNG')
@@ -636,10 +869,10 @@ def main():
             "n_factura": f"P-2026-001",
             "fecha": date.today().strftime("%d/%m/%Y"),
             "vencimiento": (date.today() + timedelta(days=30)).strftime("%d/%m/%Y"),
-            "emisor_nombre": "Carpintería Metálica y Aluminios S.L.",
+            "emisor_nombre": "Alexsa",
             "emisor_nif": "B-12345678",
-            "emisor_direccion": "Polígono Industrial Los Cerezos, Nave 12",
-            "emisor_telefono": "912 345 678",
+            "emisor_direccion": "13195 Poblete",
+            "emisor_telefono": "647 42 24 12 - 649 16 57 06",
             "emisor_iban": "ES12 3456 7890 1234 5678 9012",
             "cliente_nombre": "Reformas y Construcciones Madrid S.A.",
             "cliente_nif": "A-87654321",
@@ -658,6 +891,10 @@ def main():
                 pass
         st.session_state.datos_factura = datos_defecto
 
+    # La fecha de emisión siempre refleja el día actual
+    st.session_state.datos_factura['fecha'] = date.today().strftime("%d/%m/%Y")
+    st.session_state.datos_factura['vencimiento'] = (date.today() + timedelta(days=30)).strftime("%d/%m/%Y")
+
     # Encabezado visual
     st.markdown("""
     <div class="header-box">
@@ -665,6 +902,54 @@ def main():
         <p>Sistema profesional para carpintería metálica y PVC con motor gráfico de planos técnicos paramétricos.</p>
     </div>
     """, unsafe_allow_html=True)
+
+    # --------------------------------------------------
+    # SIDEBAR: HISTORIAL DE PRESUPUESTOS
+    # --------------------------------------------------
+    with st.sidebar:
+        st.markdown("## 📂 Historial de Presupuestos")
+        historial = cargar_historial()
+        if not historial:
+            st.info("Aún no hay presupuestos en el historial. Se guardan automáticamente al generar el PDF.")
+        else:
+            cliente_actual = None
+            for h in historial:
+                nombre_cliente = h.get("cliente_nombre", "(Sin nombre)")
+                if nombre_cliente != cliente_actual:
+                    st.markdown(f"### 👤 {nombre_cliente}")
+                    cliente_actual = nombre_cliente
+                n_fac = h.get("n_factura", "?")
+                fecha = h.get("fecha", "")
+                importe = sum(p['cantidad'] * p['precio_unitario'] for p in h.get("partidas", []))
+                st.markdown(f"**{n_fac}** — {fecha}  \n💶 {importe:,.2f} €")
+
+                col_h1, col_h2, col_h3 = st.columns([1, 1, 1])
+                with col_h1:
+                    if st.button("🔄 Cargar", key=f"load_{n_fac}", use_container_width=True):
+                        st.session_state.partidas = h["partidas"]
+                        st.session_state.datos_factura = h["datos_factura"]
+                        st.success(f"Cargado: {n_fac}")
+                        st.rerun()
+                with col_h2:
+                    # Generar factura fiscal desde historial
+                    n_fiscal = n_fac.replace("P-", "F-").replace("p-", "F-")
+                    fac_bytes = generar_pdf_factura_fiscal(
+                        h["datos_factura"], h["partidas"], n_fiscal
+                    )
+                    st.download_button(
+                        label="🧾 Factura",
+                        data=fac_bytes,
+                        file_name=f"Factura_{n_fiscal}.pdf",
+                        mime="application/pdf",
+                        key=f"fac_{n_fac}",
+                        use_container_width=True
+                    )
+                with col_h3:
+                    if st.button("🗑️", key=f"del_h_{n_fac}", use_container_width=True, help="Eliminar del historial"):
+                        eliminar_del_historial(n_fac)
+                        st.rerun()
+                st.markdown("---")
+
 
     # Navegación en pestañas
     tab1, tab2, tab3, tab4 = st.tabs([
@@ -684,6 +969,9 @@ def main():
 
         with col1:
             st.markdown("### 🏢 Datos de la Empresa (Emisor)")
+            logo_path = os.path.join(APP_DIR, "logo_empresa.jpg")
+            if os.path.exists(logo_path):
+                st.image(logo_path, width=200)
             st.session_state.datos_factura['emisor_nombre'] = st.text_input(
                 "Nombre Empresa / Autónomo", st.session_state.datos_factura['emisor_nombre']
             )
@@ -742,9 +1030,10 @@ def main():
                 with col_y:
                     if st.button("✔️ Sí, Borrar Todo", type="primary", use_container_width=True):
                         st.session_state.partidas = []
-                        if 'datos_factura' in st.session_state:
-                            del st.session_state['datos_factura']
-                        if 'CACHE_FILE' in locals() and os.path.exists(CACHE_FILE):
+                        # Limpiar datos del cliente únicamente
+                        for k in ['cliente_nombre', 'cliente_nif', 'cliente_direccion']:
+                            st.session_state.datos_factura[k] = ""
+                        if os.path.exists(CACHE_FILE):
                             try:
                                 os.remove(CACHE_FILE)
                             except:
@@ -867,11 +1156,19 @@ def main():
                         def_idx = 0
                         if num_hojas == 2:
                             def_idx = opciones_ori.index(defaults_2hojas[i])
-                        elif num_hojas > 2:
-                            # Por defecto, pares derecha, impares izquierda para practicable
+                        elif num_hojas == 3:
+                            # 3 hojas: Izquierda / Fija / Derecha
+                            defaults_3 = ["Izquierda", "Fija", "Derecha"] if tipo == "Practicable" else ["Arriba", "Fija", "Arriba"]
+                            def_idx = opciones_ori.index(defaults_3[i])
+                        elif num_hojas > 3:
+                            # 4+: alternas Izquierda/Derecha desde los extremos hacia el centro
                             if tipo == "Practicable":
-                                def_idx = opciones_ori.index("Derecha" if i % 2 != 0 else "Izquierda")
-                                
+                                mitad = num_hojas // 2
+                                if i < mitad:
+                                    def_idx = opciones_ori.index("Izquierda")
+                                else:
+                                    def_idx = opciones_ori.index("Derecha")
+                                    
                         ori = st.radio(f"Hoja {i+1}", opciones_ori, index=def_idx, key=f"ori_hoja_{i}")
                         orientaciones_hojas.append(ori)
 
@@ -932,7 +1229,10 @@ def main():
                             tipo_apertura=p['tipo'],
                             color_nombre=p['color'],
                             num_hojas=p.get('num_hojas', 2),
-                            con_travesano=p.get('con_travesano', False)
+                            con_travesano=p.get('con_travesano', False),
+                            con_persiana=p.get('con_persiana', False),
+                            es_oscilobatiente=p.get('es_oscilobatiente', False),
+                            orientaciones_hojas=p.get('orientaciones_hojas', None)
                         )
                         st.image(croquis_item, width=150)
 
@@ -1023,6 +1323,18 @@ def main():
                                 
                                 # Guardar los bytes en sesión para la vista previa
                                 st.session_state['last_pdf_bytes'] = pdf_bytes
+
+                                # Guardar en historial con el número actual (antes de incrementar)
+                                guardar_en_historial(st.session_state.datos_factura, st.session_state.partidas)
+
+                                # Incrementar número de presupuesto automáticamente
+                                n_actual = datos['n_factura']
+                                match = re.search(r'(\d+)$', n_actual)
+                                if match:
+                                    num = int(match.group(1))
+                                    nuevo_num = str(num + 1).zfill(len(match.group(1)))
+                                    n_siguiente = n_actual[:match.start()] + nuevo_num
+                                    st.session_state.datos_factura['n_factura'] = n_siguiente
                                 
                     except Exception as e:
                         st.error(f"❌ Error al generar la factura: {e}")
