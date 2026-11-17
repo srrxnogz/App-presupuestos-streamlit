@@ -2,3 +2,5 @@ streamlit
 pillow
 reportlab
 PyMuPDF
+openpyxl
+pandas

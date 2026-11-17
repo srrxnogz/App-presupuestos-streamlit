@@ -1,0 +1,12 @@
+__pycache__/
+build/
+dist/
+*.pyc
+*.pyo
+*.spec
+.env
+cache_presupuesto.json
+config_datos.json
+historial.json
+catalogos_archivos/
+streamlit_facturas_error.log

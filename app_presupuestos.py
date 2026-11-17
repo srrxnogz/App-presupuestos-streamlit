@@ -4,7 +4,9 @@ import io
 import re
 import math
 import json
+import copy
 import fitz
+import pandas as pd
 from datetime import date, timedelta
 import streamlit as st
 import streamlit.components.v1 as components
@@ -16,6 +18,22 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
+
+from modulo_iwindoor import (
+    TIPOS_HUECO, ORIENT_PRACTICABLE, ORIENT_ABATIBLE, ORIENT_PUERTA,
+    diseno_desde_rapido, diseno_de_partida, resumen_diseno,
+    validar_diseno, generar_croquis_avanzado
+)
+from modulo_cutter import (
+    PARAMS_DEFECTO, CATEGORIAS, COLOR_CAT, despiece_presupuesto,
+    optimizar_presupuesto, resumen_por_categoria, comparativa_proveedores,
+    generar_pdf_optimizacion, agrupar_despiece_unidad
+)
+from modulo_catalogos import (
+    cargar_catalogos, guardar_catalogos, nuevo_proveedor,
+    guardar_archivo, extraer_tarifas, plantilla_csv,
+    CATEGORIAS_TARIFA, UNIDADES
+)
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -713,17 +731,20 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
     subtotal_general = 0.0
 
     for idx, item in enumerate(partidas, start=1):
-        pil_croquis = generar_croquis_2d(
-            ancho_mm=item['ancho'],
-            alto_mm=item['alto'],
-            tipo_apertura=item['tipo'],
-            color_nombre=item['color'],
-            num_hojas=item.get('num_hojas', 2),
-            con_travesano=item.get('con_travesano', False),
-            con_persiana=item.get('con_persiana', False),
-            es_oscilobatiente=item.get('es_oscilobatiente', False),
-            orientaciones_hojas=item.get('orientaciones_hojas', None)
-        )
+        if item.get('diseno'):
+            pil_croquis = generar_croquis_avanzado(item['diseno'])
+        else:
+            pil_croquis = generar_croquis_2d(
+                ancho_mm=item['ancho'],
+                alto_mm=item['alto'],
+                tipo_apertura=item['tipo'],
+                color_nombre=item['color'],
+                num_hojas=item.get('num_hojas', 2),
+                con_travesano=item.get('con_travesano', False),
+                con_persiana=item.get('con_persiana', False),
+                es_oscilobatiente=item.get('es_oscilobatiente', False),
+                orientaciones_hojas=item.get('orientaciones_hojas', None)
+            )
         img_buffer = io.BytesIO()
         pil_croquis.save(img_buffer, format='PNG')
         img_buffer.seek(0)
@@ -747,14 +768,24 @@ def generar_pdf_factura(datos_factura, partidas, con_iva=True):
         else:
             orientacion_str = ""
 
-        desc_text = f"""
-        <b>{item['concepto']}</b><br/>
-        • <b>Tipo:</b> {item['tipo']} ({item.get('num_hojas', 2)} hojas)<br/>
-        • <b>Medidas:</b> {int(item['ancho'])} x {int(item['alto'])} mm<br/>
-        • <b>Perfilería:</b> {item['perfil']}<br/>
-        • <b>Vidrio:</b> {item['vidrio']}<br/>
-        • <b>Color:</b> {item['color']}{comp_str}{orientacion_str}
-        """
+        if item.get('diseno'):
+            desc_text = f"""
+            <b>{item['concepto']}</b><br/>
+            • <b>Diseño iWinDoor:</b> {resumen_diseno(item['diseno'])}<br/>
+            • <b>Medidas:</b> {int(item['ancho'])} x {int(item['alto'])} mm<br/>
+            • <b>Perfilería:</b> {item['perfil']}<br/>
+            • <b>Vidrio:</b> {item['vidrio']}<br/>
+            • <b>Color:</b> {item['color']}{comp_str}
+            """
+        else:
+            desc_text = f"""
+            <b>{item['concepto']}</b><br/>
+            • <b>Tipo:</b> {item['tipo']} ({item.get('num_hojas', 2)} hojas)<br/>
+            • <b>Medidas:</b> {int(item['ancho'])} x {int(item['alto'])} mm<br/>
+            • <b>Perfilería:</b> {item['perfil']}<br/>
+            • <b>Vidrio:</b> {item['vidrio']}<br/>
+            • <b>Color:</b> {item['color']}{comp_str}{orientacion_str}
+            """
 
         importe_total = item['cantidad'] * item['precio_unitario']
         subtotal_general += importe_total
@@ -952,11 +983,13 @@ def main():
 
 
     # Navegación en pestañas
-    tab1, tab2, tab3, tab4 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📄 1. Datos Generales",
         "🪟 2. Partidas & Croquis 2D",
         "💰 3. Impuestos y Totales",
-        "📥 4. Vista Previa & PDF"
+        "📥 4. Vista Previa & PDF Cliente",
+        "🪚 5. Optimización (Cutter) & Gasto",
+        "📚 6. Catálogos de Proveedores"
     ])
 
     # --------------------------------------------------
@@ -1172,6 +1205,150 @@ def main():
                         ori = st.radio(f"Hoja {i+1}", opciones_ori, index=def_idx, key=f"ori_hoja_{i}")
                         orientaciones_hojas.append(ori)
 
+            # --- SECCIÓN EDITOR AVANZADO iWinDoor ---
+            st.markdown("---")
+            usar_iwindoor = st.checkbox("🛠️ Activar Modo iWinDoor (Subdivisiones libres, Cuerpos y Fijos)", 
+                                        value=st.session_state.get('iwindoor_activo', False),
+                                        key="chk_iwindoor_activo")
+            st.session_state['iwindoor_activo'] = usar_iwindoor
+
+            if usar_iwindoor:
+                if 'diseno_iwd' not in st.session_state or st.session_state['diseno_iwd'] is None:
+                    st.session_state['diseno_iwd'] = diseno_desde_rapido(
+                        ancho=ancho, alto=alto, tipo=tipo, num_hojas=num_hojas,
+                        orientaciones=orientaciones_hojas, es_oscilobatiente=es_oscilobatiente,
+                        con_travesano=con_travesano, con_persiana=con_persiana, color=color_dibujo
+                    )
+                
+                d = st.session_state['diseno_iwd']
+                d['ancho'] = int(ancho)
+                d['alto'] = int(alto)
+                d['color'] = color_dibujo
+                d['con_persiana'] = con_persiana
+                
+                with st.expander("📐 Editor Visual iWinDoor (Personalizar Cuerpos y Huecos)", expanded=True):
+                    st.caption("Configura montantes verticales y travesaños horizontales en milímetros exactos.")
+                    n_cols = st.number_input("Cuerpos Verticales (Montantes)", min_value=1, max_value=6, 
+                                             value=len(d.get('columnas', [1])), step=1, key="iwd_n_cols")
+                    
+                    alto_util = alto - (d.get('altura_cajon', 180) if con_persiana else 0)
+                    if n_cols != len(d['columnas']):
+                        ancho_cada = int(ancho // n_cols)
+                        nuevas_cols = []
+                        for ci in range(n_cols):
+                            if ci < len(d['columnas']):
+                                col_ex = d['columnas'][ci]
+                                col_ex['ancho'] = ancho_cada if ci < n_cols - 1 else (ancho - ancho_cada * (n_cols - 1))
+                                nuevas_cols.append(col_ex)
+                            else:
+                                nuevas_cols.append({
+                                    "ancho": ancho_cada if ci < n_cols - 1 else (ancho - ancho_cada * (n_cols - 1)),
+                                    "filas": [{"alto": alto_util, "tipo": "Fijo"}]
+                                })
+                        d['columnas'] = nuevas_cols
+                    
+                    col_rep1, col_rep2 = st.columns(2)
+                    with col_rep1:
+                        if st.button("⚖️ Repartir Anchos Equitativamente", key="btn_rep_w"):
+                            w_eq = int(ancho // len(d['columnas']))
+                            for ci, c_it in enumerate(d['columnas']):
+                                c_it['ancho'] = w_eq if ci < len(d['columnas']) - 1 else (ancho - w_eq * (len(d['columnas']) - 1))
+                            st.rerun()
+                    with col_rep2:
+                        if st.button("🔄 Restablecer a Estándar", key="btn_rst_iwd"):
+                            st.session_state['diseno_iwd'] = diseno_desde_rapido(
+                                ancho=ancho, alto=alto, tipo=tipo, num_hojas=num_hojas,
+                                orientaciones=orientaciones_hojas, es_oscilobatiente=es_oscilobatiente,
+                                con_travesano=con_travesano, con_persiana=con_persiana, color=color_dibujo
+                            )
+                            st.rerun()
+
+                    for ci, col_item in enumerate(d['columnas']):
+                        st.markdown(f"#### 🏛️ Cuerpo {ci+1}")
+                        col_item['ancho'] = st.number_input(f"Ancho Cuerpo {ci+1} (mm)", min_value=150, max_value=4000,
+                                                            value=int(col_item['ancho']), step=25, key=f"iwd_col_w_{ci}")
+                        filas = col_item['filas']
+                        n_filas = st.number_input(f"Divisiones Horizontales en Cuerpo {ci+1}", min_value=1, max_value=5,
+                                                  value=len(filas), step=1, key=f"iwd_n_filas_{ci}")
+                        if n_filas != len(filas):
+                            h_cada = int(alto_util // n_filas)
+                            nuevas_filas = []
+                            for fi in range(n_filas):
+                                if fi < len(filas):
+                                    f_ex = filas[fi]
+                                    f_ex['alto'] = h_cada if fi < n_filas - 1 else (alto_util - h_cada * (n_filas - 1))
+                                    nuevas_filas.append(f_ex)
+                                else:
+                                    nuevas_filas.append({
+                                        "alto": h_cada if fi < n_filas - 1 else (alto_util - h_cada * (n_filas - 1)),
+                                        "tipo": "Fijo"
+                                    })
+                            col_item['filas'] = nuevas_filas
+                            filas = col_item['filas']
+                        
+                        for fi, fila_item in enumerate(filas):
+                            c_f1, c_f2 = st.columns([1, 1.2])
+                            with c_f1:
+                                fila_item['alto'] = st.number_input(f"Alto C{ci+1}-H{fi+1} (mm)", min_value=100, max_value=3500,
+                                                                    value=int(fila_item['alto']), step=25, key=f"iwd_h_{ci}_{fi}")
+                            with c_f2:
+                                t_actual = fila_item.get('tipo', 'Fijo')
+                                idx_t = TIPOS_HUECO.index(t_actual) if t_actual in TIPOS_HUECO else 0
+                                fila_item['tipo'] = st.selectbox(f"Tipo C{ci+1}-H{fi+1}", TIPOS_HUECO, index=idx_t, key=f"iwd_tipo_{ci}_{fi}")
+                            
+                            t_h = fila_item['tipo']
+                            if t_h in ["Practicable", "Abatible"]:
+                                nh = st.selectbox(f"Hojas C{ci+1}-H{fi+1}", [1, 2, 3], 
+                                                  index=min(2, max(0, fila_item.get('num_hojas', 1) - 1)), 
+                                                  key=f"iwd_nh_{ci}_{fi}")
+                                fila_item['num_hojas'] = nh
+                                opts_o = ORIENT_PRACTICABLE if t_h == "Practicable" else ORIENT_ABATIBLE
+                                oris = list(fila_item.get('orientaciones', [opts_o[0]] * nh))
+                                if len(oris) != nh:
+                                    oris = [opts_o[0]] * nh
+                                cols_o = st.columns(nh)
+                                for o_i in range(nh):
+                                    with cols_o[o_i]:
+                                        def_o = opts_o.index(oris[o_i]) if oris[o_i] in opts_o else 0
+                                        oris[o_i] = st.selectbox(f"H{o_i+1}", opts_o, index=def_o, key=f"iwd_ori_{ci}_{fi}_{o_i}")
+                                fila_item['orientaciones'] = oris
+                            elif t_h == "Puerta":
+                                nh = st.selectbox(f"Hojas Puerta C{ci+1}-H{fi+1}", [1, 2], 
+                                                  index=0 if fila_item.get('num_hojas', 1) == 1 else 1, 
+                                                  key=f"iwd_nh_p_{ci}_{fi}")
+                                fila_item['num_hojas'] = nh
+                                fila_item['zocalo'] = st.checkbox(f"Con Zócalo Inferior C{ci+1}-H{fi+1}", 
+                                                                  value=fila_item.get('zocalo', True), 
+                                                                  key=f"iwd_zoc_{ci}_{fi}")
+                                oris = list(fila_item.get('orientaciones', ["Izquierda"] * nh))
+                                if len(oris) != nh:
+                                    oris = ["Izquierda"] * nh
+                                cols_o = st.columns(nh)
+                                for o_i in range(nh):
+                                    with cols_o[o_i]:
+                                        def_o = ORIENT_PUERTA.index(oris[o_i]) if oris[o_i] in ORIENT_PUERTA else 0
+                                        oris[o_i] = st.selectbox(f"Apertura H{o_i+1}", ORIENT_PUERTA, index=def_o, key=f"iwd_p_ori_{ci}_{fi}_{o_i}")
+                                fila_item['orientaciones'] = oris
+                            elif t_h == "Corredera":
+                                nh = st.selectbox(f"Hojas Corredera C{ci+1}-H{fi+1}", [2, 3, 4], 
+                                                  index=min(2, max(0, fila_item.get('num_hojas', 2) - 2)), 
+                                                  key=f"iwd_nh_c_{ci}_{fi}")
+                                fila_item['num_hojas'] = nh
+
+                    errs = validar_diseno(d)
+                    if errs:
+                        for er in errs:
+                            st.warning(f"⚠️ {er}")
+                        if st.button("🔧 Ajustar Medidas Automáticamente al Ancho/Alto", key="btn_ajustar_sumas"):
+                            sum_w = sum(c['ancho'] for c in d['columnas'][:-1])
+                            d['columnas'][-1]['ancho'] = max(150, ancho - sum_w)
+                            for c in d['columnas']:
+                                sum_h = sum(f['alto'] for f in c['filas'][:-1])
+                                c['filas'][-1]['alto'] = max(100, alto_util - sum_h)
+                            st.rerun()
+                    else:
+                        st.success("✅ Diseño iWinDoor geométricamente correcto.")
+
             col_p1, col_p2 = st.columns(2)
             with col_p1:
                 cant = st.number_input("Cantidad", min_value=1, value=1, step=1)
@@ -1179,11 +1356,11 @@ def main():
                 precio_u = st.number_input("Precio Unitario (€)", min_value=0.0, value=350.0, step=10.0)
 
             if st.button("➕ Añadir Partida al Presupuesto", type="primary", use_container_width=True):
-                st.session_state.partidas.append({
+                nueva_p = {
                     "concepto": concepto,
                     "ancho": ancho,
                     "alto": alto,
-                    "tipo": tipo,
+                    "tipo": tipo if not usar_iwindoor else "Diseño iWinDoor",
                     "num_hojas": num_hojas,
                     "perfil": perfil,
                     "vidrio": vidrio,
@@ -1194,23 +1371,31 @@ def main():
                     "con_persiana": con_persiana,
                     "es_oscilobatiente": es_oscilobatiente,
                     "orientaciones_hojas": orientaciones_hojas
-                })
+                }
+                if usar_iwindoor and st.session_state.get('diseno_iwd'):
+                    nueva_p["diseno"] = copy.deepcopy(st.session_state['diseno_iwd'])
+                st.session_state.partidas.append(nueva_p)
                 st.success("Partida añadida correctamente.")
 
         with col_preview:
             st.markdown("### 📐 Previsualización Plano Técnico 2D")
-            img_croquis = generar_croquis_2d(
-                ancho_mm=ancho,
-                alto_mm=alto,
-                tipo_apertura=tipo,
-                color_nombre=color_dibujo,
-                num_hojas=num_hojas,
-                con_travesano=con_travesano,
-                con_persiana=con_persiana,
-                es_oscilobatiente=es_oscilobatiente,
-                orientaciones_hojas=orientaciones_hojas
-            )
-            st.image(img_croquis, caption=f"Croquis Técnico Vectorial: {ancho} x {alto} mm - {tipo}", use_container_width=True)
+            if usar_iwindoor and st.session_state.get('diseno_iwd'):
+                img_croquis = generar_croquis_avanzado(st.session_state['diseno_iwd'])
+                st.image(img_croquis, caption=f"Croquis iWinDoor Avanzado: {ancho} x {alto} mm", use_container_width=True)
+                st.caption(f"**Composición:** {resumen_diseno(st.session_state['diseno_iwd'])}")
+            else:
+                img_croquis = generar_croquis_2d(
+                    ancho_mm=ancho,
+                    alto_mm=alto,
+                    tipo_apertura=tipo,
+                    color_nombre=color_dibujo,
+                    num_hojas=num_hojas,
+                    con_travesano=con_travesano,
+                    con_persiana=con_persiana,
+                    es_oscilobatiente=es_oscilobatiente,
+                    orientaciones_hojas=orientaciones_hojas
+                )
+                st.image(img_croquis, caption=f"Croquis Técnico Vectorial: {ancho} x {alto} mm - {tipo}", use_container_width=True)
 
         st.markdown("---")
         st.markdown("### 📋 Partidas Incluidas en el Presupuesto")
@@ -1223,28 +1408,45 @@ def main():
                     col_p_img, col_p_det, col_p_act = st.columns([0.3, 0.5, 0.2])
 
                     with col_p_img:
-                        croquis_item = generar_croquis_2d(
-                            ancho_mm=p['ancho'],
-                            alto_mm=p['alto'],
-                            tipo_apertura=p['tipo'],
-                            color_nombre=p['color'],
-                            num_hojas=p.get('num_hojas', 2),
-                            con_travesano=p.get('con_travesano', False),
-                            con_persiana=p.get('con_persiana', False),
-                            es_oscilobatiente=p.get('es_oscilobatiente', False),
-                            orientaciones_hojas=p.get('orientaciones_hojas', None)
-                        )
+                        if p.get('diseno'):
+                            croquis_item = generar_croquis_avanzado(p['diseno'])
+                        else:
+                            croquis_item = generar_croquis_2d(
+                                ancho_mm=p['ancho'],
+                                alto_mm=p['alto'],
+                                tipo_apertura=p['tipo'],
+                                color_nombre=p['color'],
+                                num_hojas=p.get('num_hojas', 2),
+                                con_travesano=p.get('con_travesano', False),
+                                con_persiana=p.get('con_persiana', False),
+                                es_oscilobatiente=p.get('es_oscilobatiente', False),
+                                orientaciones_hojas=p.get('orientaciones_hojas', None)
+                            )
                         st.image(croquis_item, width=150)
 
                     with col_p_det:
-                        st.markdown(f"""
-                        **Tipo:** {p['tipo']} ({p.get('num_hojas', 2)}H) | **Medidas:** {p['ancho']} x {p['alto']} mm<br/>
-                        **Perfil:** {p['perfil']} | **Color:** {p['color']}<br/>
-                        **Vidrio:** {p['vidrio']}
-                        """, unsafe_allow_html=True)
+                        if p.get('diseno'):
+                            st.markdown(f"""
+                            **{p['concepto']}** (Diseño iWinDoor)<br/>
+                            • **Medidas:** {int(p['ancho'])} x {int(p['alto'])} mm<br/>
+                            • **Composición:** {resumen_diseno(p['diseno'])}<br/>
+                            • **Perfil:** {p['perfil']} | **Color:** {p['color']}<br/>
+                            • **Vidrio:** {p['vidrio']}
+                            """, unsafe_allow_html=True)
+                        else:
+                            st.markdown(f"""
+                            **Tipo:** {p['tipo']} ({p.get('num_hojas', 2)}H) | **Medidas:** {p['ancho']} x {p['alto']} mm<br/>
+                            **Perfil:** {p['perfil']} | **Color:** {p['color']}<br/>
+                            **Vidrio:** {p['vidrio']}
+                            """, unsafe_allow_html=True)
 
                     with col_p_act:
-                        if st.button(f"🗑️ Eliminar", key=f"del_{i}"):
+                        if st.button(f"✏️ Editar iWinDoor", key=f"edit_iwd_{i}", use_container_width=True):
+                            st.session_state['iwindoor_activo'] = True
+                            st.session_state['diseno_iwd'] = copy.deepcopy(diseno_de_partida(p))
+                            st.info(f"Diseño de Partida {i+1} cargado en el editor iWinDoor arriba.")
+                            st.rerun()
+                        if st.button(f"🗑️ Eliminar", key=f"del_{i}", use_container_width=True):
                             st.session_state.partidas.pop(i)
                             st.rerun()
 
@@ -1351,6 +1553,270 @@ def main():
                     st.warning("No se pudo cargar la vista previa del PDF.")
             else:
                 st.info("La vista previa aparecerá aquí cuando generes el presupuesto.")
+
+    # --------------------------------------------------
+    # TAB 5: OPTIMIZACIÓN (CUTTER) & GASTO
+    # --------------------------------------------------
+    with tab5:
+        st.subheader("🪚 Optimización de Corte 1D (Cutter) y Control de Gasto")
+        if not st.session_state.partidas:
+            st.info("Añade al menos una ventana o balconera en la Pestaña 2 para calcular la optimización y despiece.")
+        else:
+            with st.expander("⚙️ Parámetros de Taller y Corte (Barras, Disco y Despunte)", expanded=False):
+                c_p1, c_p2, c_p3 = st.columns(3)
+                with c_p1:
+                    l_barra = st.number_input("Largo de Barra Comercial (mm)", min_value=3000, max_value=12000, value=6000, step=500, key="cfg_l_barra")
+                    disco = st.number_input("Espesor Disco de Corte / Kerf (mm)", min_value=1, max_value=10, value=4, step=1, key="cfg_disco")
+                with c_p2:
+                    despunte = st.number_input("Despunte de Saneado por Punta (mm)", min_value=0, max_value=100, value=10, step=5, key="cfg_despunte")
+                    retal_min = st.number_input("Retal Mínimo Aprovechable a Almacén (mm)", min_value=100, max_value=3000, value=500, step=50, key="cfg_retal_min")
+                with c_p3:
+                    mv_param = st.number_input("Marco Visto Estimado (mm)", min_value=20, max_value=120, value=50, step=5, key="cfg_mv_param")
+                    inc_junq = st.checkbox("Incluir Junquillos en el Despiece", value=True, key="cfg_inc_junq")
+
+            P_calc = dict(PARAMS_DEFECTO)
+            P_calc.update({
+                "largo_barra": int(l_barra),
+                "kerf": int(disco),
+                "despunte": int(despunte),
+                "retal_min": int(retal_min),
+                "marco_visto": int(mv_param),
+                "incluir_junquillo": bool(inc_junq)
+            })
+
+            opt_resultado = optimizar_presupuesto(st.session_state.partidas, P_calc)
+            resumen_cats = resumen_por_categoria(opt_resultado)
+            dict_rc = dict(resumen_cats)
+
+            proveedores_data = cargar_catalogos()
+            subtot_presup = sum(p['cantidad'] * p['precio_unitario'] for p in st.session_state.partidas)
+            desc_val_presup = subtot_presup * (st.session_state.datos_factura.get('descuento_pct', 0.0) / 100.0)
+            base_presup = subtot_presup - desc_val_presup
+            comparativa_res = comparativa_proveedores(opt_resultado, proveedores_data)
+
+            st.markdown("### 📊 Resumen Ejecutivo de Perfilería")
+            k_c1, k_c2, k_c3, k_c4, k_c5 = st.columns(5)
+            r_m = dict_rc.get("Marco", {"m_netos": 0, "n_barras": 0})
+            r_h = dict_rc.get("Hoja", {"m_netos": 0, "n_barras": 0})
+            r_t = dict_rc.get("Travesaño / Montante", {"m_netos": 0, "n_barras": 0})
+            r_j = dict_rc.get("Junquillo", {"m_netos": 0, "n_barras": 0})
+            tot_net_m = sum(r["m_netos"] for _, r in resumen_cats)
+            tot_bru_m = sum(r["m_brutos"] for _, r in resumen_cats)
+            aprov_glob = (tot_net_m / tot_bru_m * 100) if tot_bru_m else 0
+
+            with k_c1:
+                st.metric("🔵 MARCO (Neto)", f"{r_m['m_netos']:,.2f} m", f"{r_m['n_barras']} barras 6m")
+            with k_c2:
+                st.metric("🟢 HOJA (Neto)", f"{r_h['m_netos']:,.2f} m", f"{r_h['n_barras']} barras 6m")
+            with k_c3:
+                st.metric("🟠 TRAVESAÑO (Neto)", f"{r_t['m_netos']:,.2f} m", f"{r_t['n_barras']} barras 6m")
+            with k_c4:
+                st.metric("🟣 JUNQUILLO (Neto)", f"{r_j['m_netos']:,.2f} m", f"{r_j['n_barras']} barras 6m")
+            with k_c5:
+                st.metric("⚡ APROVECHAMIENTO", f"{aprov_glob:,.1f} %", f"{tot_bru_m:,.1f} m brutos")
+
+            st.markdown("---")
+
+            col_pdf_opt1, col_pdf_opt2 = st.columns([0.45, 0.55])
+            with col_pdf_opt1:
+                st.markdown("### 📄 Documento Oficial de Optimización y Gasto")
+                st.write("Genera un informe completo para taller y compras: resumen por perfil, comparativa de costes por proveedor, despiece por ventana y plano de corte barra a barra.")
+                logo_emp_path = os.path.join(APP_DIR, "logo_empresa.jpg")
+                try:
+                    pdf_opt_bytes = generar_pdf_optimizacion(
+                        datos_factura=st.session_state.datos_factura,
+                        partidas=st.session_state.partidas,
+                        opt=opt_resultado,
+                        comparativa=comparativa_res,
+                        base_imponible=base_presup,
+                        logo_path=logo_emp_path if os.path.exists(logo_emp_path) else None
+                    )
+                    n_fac_c = re.sub(r'[^A-Za-z0-9_-]', '_', st.session_state.datos_factura['n_factura'])
+                    st.download_button(
+                        label="📥 Descargar Documento de Optimización (PDF)",
+                        data=pdf_opt_bytes,
+                        file_name=f"Optimizacion_Cutter_{n_fac_c}.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        use_container_width=True
+                    )
+                except Exception as e:
+                    st.error(f"Error generando PDF de optimización: {e}")
+
+            with col_pdf_opt2:
+                st.markdown("### 💶 Comparativa de Gasto por Proveedor")
+                if not comparativa_res:
+                    st.info("No hay proveedores con tarifas configuradas en la Pestaña 6.")
+                else:
+                    filas_comp = []
+                    for cp in comparativa_res:
+                        estado = "🏆 Más Económico" if cp['es_mejor'] else ("Incompleto" if not cp['completo'] else "Completo")
+                        pct_vta = f"{(cp['total'] / base_presup * 100):.1f} %" if base_presup > 0 else "—"
+                        filas_comp.append({
+                            "Proveedor": cp['nombre'],
+                            "Total Perfilería": f"{cp['total']:,.2f} €",
+                            "Marco": f"{cp['por_cat'].get('Marco', 0):,.2f} €",
+                            "Hoja": f"{cp['por_cat'].get('Hoja', 0):,.2f} €",
+                            "% s/ Venta": pct_vta,
+                            "Estado": estado
+                        })
+                    st.dataframe(pd.DataFrame(filas_comp), use_container_width=True, hide_index=True)
+
+            subtab_bars, subtab_desp = st.tabs(["🪚 Barras y Plano de Corte", "📋 Despiece Detallado por Ventana"])
+
+            with subtab_bars:
+                st.markdown("#### 🪚 Plan de Corte Barra a Barra")
+                for g in opt_resultado['grupos']:
+                    with st.expander(f"🔹 {g['cat'].upper()}: {g['sistema']} ({g['color']}) — {g['n_barras']} barras, {g['n_piezas']} piezas (Aprovechamiento: {g['aprov']:.1f}%)", expanded=True):
+                        col_g1, col_g2, col_g3 = st.columns(3)
+                        col_g1.write(f"**Metros netos:** {g['m_netos']:.2f} m")
+                        col_g2.write(f"**Barras necesarias:** {g['n_barras']} ud (6m)")
+                        col_g3.write(f"**Retal total:** {g['retal_total']:.2f} m")
+                        
+                        for bi, b in enumerate(g['barras'], start=1):
+                            txt_piezas = " | ".join(f"**{p['largo']} mm** ({p['ref']})" for p in b['piezas'])
+                            retal_txt = f"Sobra: **{b['retal']} mm**" + (" *(Aprovechable)*" if b['retal'] >= P_calc['retal_min'] else "")
+                            st.markdown(f"**Barra {bi}:** {txt_piezas} ➔ {retal_txt}")
+                        if g['retales_aprov']:
+                            st.caption(f"💾 Retales aprovechables para almacén (>= {P_calc['retal_min']} mm): {', '.join(str(r) + ' mm' for r in sorted(g['retales_aprov'], reverse=True))}")
+
+            with subtab_desp:
+                st.markdown("#### 📋 Despiece Detallado de Cortes por Ventana")
+                for pp in opt_resultado['por_partida']:
+                    p = pp['partida']
+                    with st.expander(f"🪟 {pp['ref']}: {p['concepto']} ({pp['cantidad']} ud) — {p['ancho']}x{p['alto']} mm", expanded=True):
+                        filas_desp = []
+                        for (cat, desc, largo, ang), uds in agrupar_despiece_unidad(pp['piezas']):
+                            filas_desp.append({
+                                "Tipo": cat,
+                                "Descripción": desc,
+                                "Longitud (mm)": largo,
+                                "Ángulo": ang,
+                                "Uds/Ventana": uds,
+                                "Total Uds": uds * pp['cantidad']
+                            })
+                        st.dataframe(pd.DataFrame(filas_desp), use_container_width=True, hide_index=True)
+
+    # --------------------------------------------------
+    # TAB 6: CATÁLOGOS DE PROVEEDORES
+    # --------------------------------------------------
+    with tab6:
+        st.subheader("📚 Gestión de Catálogos y Tarifas de Proveedores")
+        st.write("Sube las tarifas oficiales de tus proveedores (Simer, Galisur, Cortizo, etc.) en Excel, CSV o PDF para calcular automáticamente el presupuesto de gasto y encontrar la mejor opción económica.")
+
+        provs = cargar_catalogos()
+
+        c_top1, c_top2 = st.columns([0.7, 0.3])
+        with c_top1:
+            st.info("💡 Cada proveedor almacena sus precios por metro lineal (€/m) o por barra de 6 metros (€/barra). Puedes editarlos directamente en la tabla o subir un archivo.")
+        with c_top2:
+            st.download_button(
+                label="📥 Descargar Plantilla CSV",
+                data=plantilla_csv(),
+                file_name="plantilla_tarifas_perfileria.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        col_add_p, _ = st.columns([0.3, 0.7])
+        with col_add_p:
+            if st.button("➕ Añadir Nuevo Proveedor", use_container_width=True):
+                provs.append(nuevo_proveedor(len(provs) + 1))
+                guardar_catalogos(provs)
+                st.rerun()
+
+        st.markdown("---")
+
+        for idx, prov in enumerate(provs):
+            with st.expander(f"🏭 {prov.get('nombre', f'Proveedor {idx+1}')} ({len(prov.get('tarifas', []))} tarifas)", expanded=(idx == 0)):
+                col_name, col_del = st.columns([0.8, 0.2])
+                with col_name:
+                    nuevo_nombre = st.text_input("Nombre del Proveedor / Almacén", value=prov.get('nombre', ''), key=f"pname_{prov['id']}")
+                    if nuevo_nombre != prov.get('nombre', ''):
+                        prov['nombre'] = nuevo_nombre
+                        guardar_catalogos(provs)
+                with col_del:
+                    st.write("")
+                    st.write("")
+                    if st.button("🗑️ Eliminar Proveedor", key=f"del_prov_{prov['id']}", use_container_width=True):
+                        provs.pop(idx)
+                        guardar_catalogos(provs)
+                        st.rerun()
+
+                st.markdown("##### 📤 Subir Catálogo o Tarifa")
+                c_up1, c_up2 = st.columns([0.6, 0.4])
+                with c_up1:
+                    archivo_subido = st.file_uploader(
+                        f"Subir Excel (.xlsx), CSV o PDF para {prov.get('nombre', '')}",
+                        type=["xlsx", "xls", "csv", "pdf"],
+                        key=f"uploader_{prov['id']}"
+                    )
+                    if archivo_subido is not None:
+                        if st.button(f"📥 Procesar e Importar '{archivo_subido.name}'", key=f"btn_proc_{prov['id']}"):
+                            contenido_bytes = archivo_subido.getvalue()
+                            ruta_rel = guardar_archivo(prov['id'], archivo_subido.name, contenido_bytes)
+                            tarifas_extr, msg_extr = extraer_tarifas(archivo_subido.name, contenido_bytes)
+                            if tarifas_extr:
+                                prov.setdefault('tarifas', []).extend(tarifas_extr)
+                                prov.setdefault('archivos', []).append({
+                                    "nombre": archivo_subido.name,
+                                    "ruta": ruta_rel
+                                })
+                                guardar_catalogos(provs)
+                                st.success(f"✅ {msg_extr}")
+                                st.rerun()
+                            else:
+                                st.warning(f"⚠️ {msg_extr}")
+                with c_up2:
+                    if prov.get('archivos'):
+                        st.markdown("**Archivos subidos:**")
+                        for arc in prov['archivos']:
+                            st.write(f"📄 {arc.get('nombre')}")
+
+                st.markdown("##### 📝 Tarifas Configuradas")
+                st.caption("Usa '*' en serie o color para aplicar como tarifa comodín a todos los perfiles de esa categoría.")
+                
+                tarifas_actuales = prov.get('tarifas', [])
+                if tarifas_actuales:
+                    df_t = pd.DataFrame(tarifas_actuales)
+                    for col_req in ["serie", "categoria", "color", "unidad", "precio", "referencia"]:
+                        if col_req not in df_t.columns:
+                            df_t[col_req] = ""
+                    df_t = df_t[["serie", "categoria", "color", "unidad", "precio", "referencia"]]
+                else:
+                    df_t = pd.DataFrame(columns=["serie", "categoria", "color", "unidad", "precio", "referencia"])
+
+                df_editado = st.data_editor(
+                    df_t,
+                    num_rows="dynamic",
+                    column_config={
+                        "serie": st.column_config.TextColumn("Serie / Sistema", help="Ej: Simer A.55, Galisur CR60 o * para todas", required=True),
+                        "categoria": st.column_config.SelectboxColumn("Categoría", options=CATEGORIAS_TARIFA, required=True),
+                        "color": st.column_config.TextColumn("Color / Acabado", help="Ej: Blanco, RAL 7016 o * para todos"),
+                        "unidad": st.column_config.SelectboxColumn("Unidad", options=UNIDADES, required=True),
+                        "precio": st.column_config.NumberColumn("Precio (€)", min_value=0.0, step=0.01, format="%.2f €", required=True),
+                        "referencia": st.column_config.TextColumn("Ref. Proveedor")
+                    },
+                    use_container_width=True,
+                    key=f"editor_tarifas_{prov['id']}"
+                )
+
+                if st.button("💾 Guardar Tarifas de este Proveedor", key=f"save_tarifas_{prov['id']}"):
+                    filas_guardar = []
+                    for _, row in df_editado.iterrows():
+                        if pd.notna(row.get('precio')) and float(row.get('precio', 0)) > 0:
+                            filas_guardar.append({
+                                "serie": str(row.get('serie', '') or '').strip(),
+                                "categoria": str(row.get('categoria', 'Marco')),
+                                "color": str(row.get('color', '') or '').strip(),
+                                "unidad": str(row.get('unidad', '€/m')),
+                                "precio": float(row.get('precio', 0)),
+                                "referencia": str(row.get('referencia', '') or '').strip()
+                            })
+                    prov['tarifas'] = filas_guardar
+                    guardar_catalogos(provs)
+                    st.success("Tarifas guardadas correctamente.")
+                    st.rerun()
 
     # Guardar automáticamente los datos de la factura en el archivo config
     try:
