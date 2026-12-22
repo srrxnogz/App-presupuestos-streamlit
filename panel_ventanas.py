@@ -80,6 +80,7 @@ _CSS = """
 .asa { stroke: transparent; stroke-width: 22; touch-action: none; }
 .asa.v { cursor: ew-resize; } .asa.h { cursor: ns-resize; }
 .asa:hover, .asa.viva { stroke: color-mix(in srgb, #d99a00 45%, transparent); stroke-width: 10; }
+/* borde del color del fondo: se lee encima de la barra */
 .cota { font: 700 22px var(--st-font); fill: #8a5f00; stroke: var(--st-background-color); stroke-width: 6; paint-order: stroke; text-anchor: middle; pointer-events: none; }
 """
 _lienzo = st.components.v2.component("lienzo_ventana", html='<div class="lienzo"></div>', css=_CSS, js=_JS)

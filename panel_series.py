@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Pantalla «Descuentos por Serie»: el taller mete ventanas ya fabricadas y la aplicación se comprueba sola."""
+"""Página «Series»: el taller mete ventanas ya fabricadas y la aplicación saca los descuentos y se comprueba sola."""
 import uuid
 
 import pandas as pd

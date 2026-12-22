@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Pantalla de tarifas de proveedores."""
+"""Página «Tarifas»: lo que cobra cada proveedor por la perfilería."""
 import pandas as pd
 import streamlit as st
 
