@@ -6,19 +6,19 @@ Permite subir catálogos (Excel, CSV o PDF), extraer tarifas y editarlas.
 import io
 import os
 import re
-import json
 import uuid
+import zipfile
 import unicodedata
 from datetime import datetime
 
+import modulo_datos
 from modulo_cutter import CATEGORIAS
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-CATALOGOS_FILE = os.path.join(APP_DIR, "catalogos.json")
-ARCHIVOS_DIR = os.path.join(APP_DIR, "catalogos_archivos")
 
 CATEGORIAS_TARIFA = CATEGORIAS + ["Sin clasificar"]
 UNIDADES = ["€/m", "€/barra"]
+MAX_BYTES, MAX_PAGINAS, MAX_FILAS_ARCHIVO = 10 * 1024 * 1024, 300, 20000
 COLUMNAS_TARIFA = ["serie", "categoria", "color", "unidad", "precio", "referencia"]
 
 
@@ -35,42 +35,30 @@ def nuevo_proveedor(numero):
 
 
 def cargar_catalogos():
-    if os.path.exists(CATALOGOS_FILE):
-        try:
-            with open(CATALOGOS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-    return [nuevo_proveedor(1), nuevo_proveedor(2)]
+    data = modulo_datos.leer_json("catalogos.json", None)
+    return data if isinstance(data, list) else [nuevo_proveedor(1), nuevo_proveedor(2)]
 
 
 def guardar_catalogos(proveedores):
-    try:
-        with open(CATALOGOS_FILE, "w", encoding="utf-8") as f:
-            json.dump(proveedores, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception:
-        return False
+    modulo_datos.guardar_json("catalogos.json", proveedores)
 
 
 def guardar_archivo(prov_id, nombre, contenido):
     """Guarda una copia del catálogo original. Devuelve la ruta relativa o None."""
     try:
-        carpeta = os.path.join(ARCHIVOS_DIR, prov_id)
+        carpeta = os.path.join(modulo_datos.carpeta(), "catalogos_archivos", prov_id)
         os.makedirs(carpeta, exist_ok=True)
-        limpio = re.sub(r"[^A-Za-z0-9._-]", "_", nombre)
+        limpio = uuid.uuid4().hex[:8] + "_" + re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(nombre))[-80:]
         ruta = os.path.join(carpeta, limpio)
         with open(ruta, "wb") as f:
             f.write(contenido)
-        return os.path.relpath(ruta, APP_DIR)
+        return os.path.relpath(ruta, modulo_datos.carpeta())
     except Exception:
         return None
 
 
 def ruta_absoluta(rel):
-    return os.path.join(APP_DIR, rel) if rel else None
+    return os.path.join(modulo_datos.carpeta(), rel) if rel else None
 
 
 # ------------------------------------------------------------------
@@ -104,15 +92,19 @@ def _a_precio(v):
         return None
     if isinstance(v, (int, float)):
         return float(v) if v == v else None  # NaN
-    s = str(v).replace("€", "").replace("EUR", "").strip()
-    m = re.search(r"-?\d[\d.\s]*,\d+|-?\d+(?:\.\d+)?", s)
+    m = re.search(r"-?\d(?:[\d.,]|\s(?=\d{3}\b))*", str(v))
     if not m:
         return None
-    num = m.group(0).replace(" ", "")
-    if "," in num:
-        num = num.replace(".", "").replace(",", ".")
+    s = re.sub(r"\s", "", m.group(0)).rstrip(".,")
+    if "," in s and "." in s:                       # el último separador es el decimal
+        mil = "." if s.rfind(",") > s.rfind(".") else ","
+        s = s.replace(mil, "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", "") if s.count(",") > 1 else s.replace(",", ".")
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+", s):  # 1.250 = mil doscientos cincuenta
+        s = s.replace(".", "")
     try:
-        return float(num)
+        return float(s)
     except ValueError:
         return None
 
@@ -171,18 +163,21 @@ def _filas_desde_tabla(filas_crudas):
 
 def _filas_desde_pdf(contenido):
     try:
-        import fitz
+        import pymupdf
     except Exception:
         return [], "PyMuPDF no disponible para leer PDF."
     out = []
     try:
-        doc = fitz.open(stream=contenido, filetype="pdf")
+        doc = pymupdf.open(stream=contenido, filetype="pdf")
+        if doc.page_count > MAX_PAGINAS:
+            return [], f"El PDF tiene más de {MAX_PAGINAS} páginas: sube solo las de precios."
         for page in doc:
             for linea in page.get_text().splitlines():
                 l = linea.strip()
-                m = re.search(r"(\d{1,4}[.,]\d{2,3})\s*(€|eur)?\s*(/\s*(m|ml|barra))?", l, re.I)
-                if not m:
+                hallados = list(re.finditer(r"((?:\d{1,3}\.)*\d{1,4}[.,]\d{2,3})\s*(€|eur)?\s*(/\s*(m|ml|barra))?", l, re.I))
+                if not hallados:
                     continue
+                m = next((x for x in hallados if x.group(2)), hallados[-1])  # el que lleva €, o el último
                 cat = inferir_categoria(l)
                 if cat == "Sin clasificar":
                     continue
@@ -203,6 +198,8 @@ def _filas_desde_pdf(contenido):
 def extraer_tarifas(nombre, contenido):
     """Devuelve (lista_tarifas, mensaje)."""
     ext = os.path.splitext(nombre.lower())[1]
+    if len(contenido) > MAX_BYTES:
+        return [], "El archivo pasa de 10 MB."
     if ext == ".pdf":
         return _filas_desde_pdf(contenido)
     try:
@@ -210,9 +207,12 @@ def extraer_tarifas(nombre, contenido):
     except Exception:
         return [], "pandas no disponible."
     try:
-        if ext in (".xlsx", ".xlsm", ".xls"):
-            hojas = pd.read_excel(io.BytesIO(contenido), sheet_name=None, header=None)
-            total, msgs = [], []
+        if ext == ".xlsx":
+            with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+                if sum(i.file_size for i in z.infolist()) > 10 * MAX_BYTES:
+                    return [], "El Excel ocupa demasiado al abrirlo."
+            hojas = pd.read_excel(io.BytesIO(contenido), sheet_name=None, header=None, nrows=MAX_FILAS_ARCHIVO)
+            total = []
             for nombre_hoja, df in hojas.items():
                 filas = df.where(df.notna(), None).values.tolist()
                 t, m = _filas_desde_tabla(filas)
@@ -227,7 +227,7 @@ def extraer_tarifas(nombre, contenido):
                     break
                 except Exception:
                     continue
-            df = pd.read_csv(io.StringIO(texto), sep=None, engine="python", header=None, dtype=str)
+            df = pd.read_csv(io.StringIO(texto), sep=None, engine="python", header=None, dtype=str, nrows=MAX_FILAS_ARCHIVO)
             return _filas_desde_tabla(df.where(df.notna(), None).values.tolist())
     except ImportError:
         return [], "Falta la librería 'openpyxl' para leer Excel (está incluida en requirements.txt)."
