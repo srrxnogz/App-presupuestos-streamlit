@@ -67,8 +67,11 @@ def _hueco_desde_rapido(tipo, num_hojas, orientaciones, es_ob, con_travesano, al
     if tipo == "Corredera":
         return {"tipo": "Corredera", "num_hojas": max(2, num_hojas)}
     if tipo == "Balconera":
-        return {"tipo": "Puerta", "num_hojas": 1, "orientaciones": ["Izquierda"],
-                "zocalo": bool(con_travesano or alto > 1800)}
+        ori = list(orientaciones or [])
+        if len(ori) != num_hojas:
+            ori = {1: ["Izquierda"], 2: ["Izquierda", "Derecha"]}.get(num_hojas, ["Izquierda"] * num_hojas)
+        return {"tipo": "Puerta", "num_hojas": num_hojas, "orientaciones": ori,
+                "travesano": bool(con_travesano or alto > 1800)}
     if tipo == "Abatible":
         ori = list(orientaciones or [])
         if len(ori) != num_hojas:
@@ -81,7 +84,7 @@ def _hueco_desde_rapido(tipo, num_hojas, orientaciones, es_ob, con_travesano, al
     if es_ob:
         ori = [("Oscilobatiente Izq." if o == "Izquierda" else
                 "Oscilobatiente Der." if o == "Derecha" else o) for o in ori]
-    return {"tipo": "Practicable", "num_hojas": num_hojas, "orientaciones": ori}
+    return {"tipo": "Practicable", "num_hojas": num_hojas, "orientaciones": ori, "travesano": bool(con_travesano)}
 
 
 def diseno_desde_rapido(ancho, alto, tipo, num_hojas, orientaciones=None, es_oscilobatiente=False,
@@ -110,14 +113,18 @@ def diseno_de_partida(p, altura_cajon=180):
 
 def _txt_hueco(h):
     t = h.get("tipo", "Fijo")
+    n = int(h.get("num_hojas") or (2 if t == "Corredera" else 1))
+    hojas = f"{n} hoja" + ("s" if n > 1 else "")
     if t in ("Practicable", "Abatible", "Puerta"):
-        n = h.get("num_hojas", 1)
-        ori = ", ".join(h.get("orientaciones", []))
-        extra = " con zócalo" if (t == "Puerta" and h.get("zocalo")) else ""
-        return f"{t} {n}H ({ori}){extra}"
-    if t == "Corredera":
-        return f"Corredera {h.get('num_hojas', 2)}H"
-    return t
+        extra = " con zócalo" if h.get("zocalo") else " con travesaño" if h.get("travesano") else ""
+        return f"{t} de {hojas} ({', '.join(h.get('orientaciones', [])).lower()}){extra}"
+    return f"Corredera de {hojas}" if t == "Corredera" else t
+
+
+def describir(p):
+    """Lo mismo que se dibuja y se corta, en palabras. Vale para cualquier partida."""
+    t = resumen_diseno(diseno_de_partida(p))
+    return t.replace("Puerta", "Balconera") if p.get("tipo") == "Balconera" and not p.get("diseno") else t
 
 
 def resumen_diseno(d):
@@ -129,12 +136,12 @@ def resumen_diseno(d):
         if len(filas) == 1:
             desc = _txt_hueco(filas[0])
         else:
-            desc = " / ".join(f"{_txt_hueco(f)} {int(f.get('alto', 0))}" for f in filas)
+            desc = " / ".join(f"{_txt_hueco(f)}, {int(f.get('alto', 0))} mm" for f in filas)
         pref = f"C{j} ({int(c.get('ancho', 0))} mm): " if len(cols) > 1 else ""
         partes.append(pref + desc)
     if d.get("con_persiana"):
         partes.append(f"Cajón persiana {int(d.get('altura_cajon', 180))} mm")
-    return " | ".join(partes)
+    return "; ".join(partes)
 
 
 def validar_diseno(d):
@@ -148,9 +155,129 @@ def validar_diseno(d):
         if sum(f["alto"] for f in c["filas"]) != alto_util:
             errores.append(f"Las alturas del cuerpo {j} no suman el alto útil ({alto_util} mm).")
         for f in c["filas"]:
+            hojas = int(f.get("num_hojas") or 1)
+            if hojas > 1 and c["ancho"] / hojas < MIN_HOJA:
+                errores.append(f"En el cuerpo {j} las hojas quedan de menos de {MIN_HOJA} mm: pon menos hojas o más ancho.")
             if f["alto"] < 150:
                 errores.append(f"Hay un hueco en el cuerpo {j} demasiado bajo (mín. 150 mm).")
     return errores
+
+
+# ------------------------------------------------------------------
+# EDICIÓN HUECO A HUECO. Todas dejan el diseño cuadrado: lo que gana una pieza lo pierde su vecina.
+# ------------------------------------------------------------------
+MIN_HUECO = 150
+MIN_HOJA = 180
+PARTE_BAJA = 0.33  # sitio del travesaño de hoja, contado desde abajo
+MAX_CUERPOS, MAX_FILAS = 6, 5
+
+
+def alto_util(d):
+    return d["alto"] - (d.get("altura_cajon", 180) if d.get("con_persiana") else 0)
+
+
+def _repartir(total, pesos):
+    """Reparte `total` mm en enteros según los pesos; la suma es exacta."""
+    suma, acum, hecho, out = float(sum(pesos)), 0.0, 0, []
+    for p in pesos:
+        acum += p
+        hasta = int(round(total * acum / suma))
+        out.append(hasta - hecho)
+        hecho = hasta
+    return out
+
+
+def cambiar_total(d, ancho=None, alto=None, con_persiana=None):
+    """Cambia las medidas exteriores y reparte la diferencia en proporción."""
+    if ancho is not None:
+        d["ancho"] = int(ancho)
+    if alto is not None:
+        d["alto"] = int(alto)
+    if con_persiana is not None:
+        d["con_persiana"] = bool(con_persiana)
+    for c, w in zip(d["columnas"], _repartir(d["ancho"], [c["ancho"] for c in d["columnas"]])):
+        c["ancho"] = w
+        for f, h in zip(c["filas"], _repartir(alto_util(d), [f["alto"] for f in c["filas"]])):
+            f["alto"] = h
+
+
+def _mover(lista, campo, i, mm):
+    if len(lista) < 2:
+        return
+    vecino = i + 1 if i < len(lista) - 1 else i - 1
+    juntos = lista[i][campo] + lista[vecino][campo]
+    nuevo = max(MIN_HUECO, min(juntos - MIN_HUECO, int(round(mm))))
+    lista[i][campo], lista[vecino][campo] = nuevo, juntos - nuevo
+
+
+def cambiar_ancho(d, c, mm):
+    _mover(d["columnas"], "ancho", c, mm)
+
+
+def cambiar_alto(d, c, f, mm):
+    _mover(d["columnas"][c]["filas"], "alto", f, mm)
+
+
+def se_puede_dividir(d, c, f, sentido):
+    col = d["columnas"][c]
+    if sentido == "vertical":
+        return len(d["columnas"]) < MAX_CUERPOS and col["ancho"] >= 2 * MIN_HUECO
+    return len(col["filas"]) < MAX_FILAS and col["filas"][f]["alto"] >= 2 * MIN_HUECO
+
+
+def dividir(d, c, f, sentido):
+    """Vertical: parte el cuerpo entero con un montante. Horizontal: parte el hueco con un travesaño."""
+    if not se_puede_dividir(d, c, f, sentido):
+        return
+    col = d["columnas"][c]
+    if sentido == "vertical":
+        a, b = _repartir(col["ancho"], [1, 1])
+        nueva = {"ancho": b, "filas": [{"alto": x["alto"], "tipo": "Fijo"} for x in col["filas"]]}
+        col["ancho"] = a
+        d["columnas"].insert(c + 1, nueva)
+    else:
+        a, b = _repartir(col["filas"][f]["alto"], [1, 1])
+        col["filas"][f]["alto"] = a
+        col["filas"].insert(f + 1, {"alto": b, "tipo": "Fijo"})
+
+
+def quitar(d, c, f):
+    """Quita un hueco y da su sitio al vecino. El último hueco no se puede quitar."""
+    filas = d["columnas"][c]["filas"]
+    if len(filas) > 1:
+        x = filas.pop(f)
+        filas[min(f, len(filas) - 1)]["alto"] += x["alto"]
+    elif len(d["columnas"]) > 1:
+        x = d["columnas"].pop(c)
+        d["columnas"][min(c, len(d["columnas"]) - 1)]["ancho"] += x["ancho"]
+
+
+def igualar(d):
+    """Mismo ancho para todos los cuerpos y mismo alto para los huecos de cada cuerpo."""
+    for c, w in zip(d["columnas"], _repartir(d["ancho"], [1] * len(d["columnas"]))):
+        c["ancho"] = w
+        for f, h in zip(c["filas"], _repartir(alto_util(d), [1] * len(c["filas"]))):
+            f["alto"] = h
+
+
+def poner_tipo(d, c, f, tipo):
+    alto = d["columnas"][c]["filas"][f]["alto"]
+    d["columnas"][c]["filas"][f] = {"alto": alto, "tipo": tipo, **{
+        "Practicable": {"num_hojas": 1, "orientaciones": ["Izquierda"]},
+        "Abatible": {"num_hojas": 1, "orientaciones": ["Arriba"]},
+        "Corredera": {"num_hojas": 2},
+        "Puerta": {"num_hojas": 1, "orientaciones": ["Izquierda"], "zocalo": True}}.get(tipo, {})}
+
+
+def poner_hojas(d, c, f, n):
+    h = d["columnas"][c]["filas"][f]
+    h["num_hojas"] = int(n)
+    if h["tipo"] != "Corredera":
+        if h["tipo"] == "Abatible":
+            h["orientaciones"] = ["Arriba"] * n
+        else:
+            h["orientaciones"] = {1: ["Izquierda"], 2: ["Izquierda", "Derecha"],
+                                  3: ["Izquierda", "Fija", "Derecha"]}[n]
 
 
 # ------------------------------------------------------------------
@@ -159,6 +286,10 @@ def validar_diseno(d):
 def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
     img = PILImage.new("RGBA", (canvas_w, canvas_h), (255, 255, 255, 255))
     draw = ImageDraw.Draw(img)
+
+    def rect(caja, **k):
+        if caja[2] >= caja[0] and caja[3] >= caja[1]:  # un hueco minúsculo no se dibuja, pero no rompe
+            draw.rectangle(caja, **k)
 
     cols = d["columnas"]
     ancho_mm = max(1, d["ancho"])
@@ -192,15 +323,15 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
     y_marco = y0
     if cajon_mm:
         sh = cajon_mm * esc
-        draw.rectangle([x0, y0, x1, y0 + sh], fill="#F1F5F9", outline="#94A3B8", width=2)
+        rect([x0, y0, x1, y0 + sh], fill="#F1F5F9", outline="#94A3B8", width=2)
         for l in range(1, 5):
             ly = y0 + sh / 5 * l
             draw.line([x0, ly, x1, ly], fill="#CBD5E1", width=1)
         y_marco = y0 + sh
 
-    draw.rectangle([x0, y_marco, x1, y1], fill=fill_profile, outline=border_profile, width=3)
+    rect([x0, y_marco, x1, y1], fill=fill_profile, outline=border_profile, width=3)
     ix0, iy0, ix1, iy1 = x0 + marco_thick, y_marco + marco_thick, x1 - marco_thick, y1 - marco_thick
-    draw.rectangle([ix0, iy0, ix1, iy1], outline=border_profile, width=2)
+    rect([ix0, iy0, ix1, iy1], outline=border_profile, width=2)
 
     def glass(gx0, gy0, gx1, gy1):
         gw, gh = int(gx1 - gx0), int(gy1 - gy0)
@@ -209,12 +340,12 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
                 r = yy / float(gh)
                 draw.line([(gx0, gy0 + yy), (gx1, gy0 + yy)],
                           fill=(int(220 + 35 * r), int(230 + 25 * r), int(240 + 15 * r), 255), width=1)
-            draw.rectangle([gx0, gy0, gx1, gy1], outline=glass_border, width=2)
+            rect([gx0, gy0, gx1, gy1], outline=glass_border, width=2)
 
     def panel(gx0, gy0, gx1, gy1):
         if gx1 - gx0 <= 2 or gy1 - gy0 <= 2:
             return
-        draw.rectangle([gx0, gy0, gx1, gy1], fill="#E2E8F0", outline="#94A3B8", width=2)
+        rect([gx0, gy0, gx1, gy1], fill="#E2E8F0", outline="#94A3B8", width=2)
         paso = max(10, int((gy1 - gy0) / 8))
         yy = gy0 + paso
         while yy < gy1 - 3:
@@ -223,13 +354,13 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
 
     def handle(hx, hy, side, ref_h):
         h_h = max(20, int(ref_h * 0.08))
-        draw.rectangle([hx - 3, hy - h_h / 2, hx + 3, hy + h_h / 2], fill="#475569", outline="#0F172A", width=1)
+        rect([hx - 3, hy - h_h / 2, hx + 3, hy + h_h / 2], fill="#475569", outline="#0F172A", width=1)
         lv = 14
         rx0 = hx if side == "right" else hx - lv
         rx1 = hx + lv if side == "right" else hx
-        draw.rectangle([rx0, hy - 4, rx1, hy + 4], fill="#64748B", outline="#0F172A", width=1)
+        rect([rx0, hy - 4, rx1, hy + 4], fill="#64748B", outline="#0F172A", width=1)
 
-    def hojas_batientes(cx0, cy0, cx1, cy1, h, es_puerta=False):
+    def hojas_batientes(cx0, cy0, cx1, cy1, h):
         n = max(1, int(h.get("num_hojas", 1)))
         oris = list(h.get("orientaciones", []))
         if len(oris) != n:
@@ -237,14 +368,14 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
         w = (cx1 - cx0) / n
         for i in range(n):
             hx0, hx1 = cx0 + i * w, cx0 + (i + 1) * w
-            draw.rectangle([hx0, cy0, hx1, cy1], fill=fill_profile, outline=border_profile, width=2)
+            rect([hx0, cy0, hx1, cy1], fill=fill_profile, outline=border_profile, width=2)
             gx0, gy0, gx1, gy1 = hx0 + hoja_thick, cy0 + hoja_thick, hx1 - hoja_thick, cy1 - hoja_thick
-            if es_puerta and h.get("zocalo"):
-                yz = gy1 - (gy1 - gy0) * 0.33
+            if h.get("zocalo") or h.get("travesano"):
+                yz = gy1 - (gy1 - gy0) * PARTE_BAJA
                 glass(gx0, gy0, gx1, yz - hoja_thick / 2)
-                draw.rectangle([gx0, yz - hoja_thick / 2, gx1, yz + hoja_thick / 2],
+                rect([gx0, yz - hoja_thick / 2, gx1, yz + hoja_thick / 2],
                                fill=fill_profile, outline=border_profile, width=1)
-                panel(gx0, yz + hoja_thick / 2, gx1, gy1)
+                (panel if h.get("zocalo") else glass)(gx0, yz + hoja_thick / 2, gx1, gy1)
             else:
                 glass(gx0, gy0, gx1, gy1)
             o = oris[i]
@@ -274,11 +405,11 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
             elif o in ("Derecha", "Oscilobatiente Der."):
                 handle(hx0 + hoja_thick / 2, mid_y, "right", ref_h)
             elif o == "Arriba":
-                draw.rectangle([(hx0 + hx1) / 2 - 10, cy0 + hoja_thick / 2 - 3,
+                rect([(hx0 + hx1) / 2 - 10, cy0 + hoja_thick / 2 - 3,
                                 (hx0 + hx1) / 2 + 10, cy0 + hoja_thick / 2 + 3],
                                fill="#64748B", outline="#0F172A", width=1)
             elif o == "Abajo":
-                draw.rectangle([(hx0 + hx1) / 2 - 10, cy1 - hoja_thick / 2 - 3,
+                rect([(hx0 + hx1) / 2 - 10, cy1 - hoja_thick / 2 - 3,
                                 (hx0 + hx1) / 2 + 10, cy1 - hoja_thick / 2 + 3],
                                fill="#64748B", outline="#0F172A", width=1)
 
@@ -289,7 +420,7 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
         for i in range(n):
             hx0 = cx0 + i * (w - solape)
             hx1 = hx0 + w
-            draw.rectangle([hx0, cy0, hx1, cy1], fill=fill_profile, outline=border_profile, width=2)
+            rect([hx0, cy0, hx1, cy1], fill=fill_profile, outline=border_profile, width=2)
             glass(hx0 + hoja_thick, cy0 + hoja_thick, hx1 - hoja_thick, cy1 - hoja_thick)
             cx = (hx0 + hx1) / 2
             ay = cy0 + (cy1 - cy0) * (0.3 if i % 2 == 0 else 0.7)
@@ -304,6 +435,7 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
     # --- Cuerpos (columnas) y huecos (filas)
     acum_x = 0
     limites_x = []  # (xa, xb) en px a ejes
+    geo = {"huecos": [], "montantes": [], "travesanos": [], "escala": esc}  # para pinchar en el dibujo
     for j, c in enumerate(cols):
         xa = x0 + acum_x * esc
         acum_x += c["ancho"]
@@ -319,6 +451,9 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
             yb = y_marco + acum_y * esc
             cy0 = iy0 if r == 0 else ya + mont_thick / 2
             cy1 = iy1 if r == len(filas) - 1 else yb - mont_thick / 2
+            geo["huecos"].append([j, r, cx0, cy0, cx1, cy1])
+            if r < len(filas) - 1:
+                geo["travesanos"].append([j, r, cx0, yb, cx1, f["alto"]])
             t = f.get("tipo", "Fijo")
             if t == "Fijo":
                 glass(cx0, cy0, cx1, cy1)
@@ -327,16 +462,17 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
             elif t == "Corredera":
                 corredera(cx0, cy0, cx1, cy1, f)
             elif t == "Puerta":
-                hojas_batientes(cx0, cy0, cx1, cy1, f, es_puerta=True)
+                hojas_batientes(cx0, cy0, cx1, cy1, f)
             else:
                 hojas_batientes(cx0, cy0, cx1, cy1, f)
             # Travesaño bajo esta fila
             if r < len(filas) - 1:
-                draw.rectangle([cx0 - (0 if j == 0 else 0), yb - mont_thick / 2, cx1, yb + mont_thick / 2],
+                rect([cx0 - (0 if j == 0 else 0), yb - mont_thick / 2, cx1, yb + mont_thick / 2],
                                fill=fill_profile, outline=border_profile, width=2)
         # Montante a la derecha de este cuerpo
         if j < len(cols) - 1:
-            draw.rectangle([xb - mont_thick / 2, iy0, xb + mont_thick / 2, iy1],
+            geo["montantes"].append([j, xb, iy0, iy1, c["ancho"]])
+            rect([xb - mont_thick / 2, iy0, xb + mont_thick / 2, iy1],
                            fill=fill_profile, outline=border_profile, width=2)
 
     # --- COTAS
@@ -347,7 +483,7 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
     def caja_texto(cx, cy, txt, f):
         bb = draw.textbbox((0, 0), txt, font=f)
         tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        draw.rectangle([cx - tw / 2 - 5, cy - th / 2 - 5, cx + tw / 2 + 5, cy + th / 2 + 5],
+        rect([cx - tw / 2 - 5, cy - th / 2 - 5, cx + tw / 2 + 5, cy + th / 2 + 5],
                        fill=(255, 255, 255, 235))
         draw.text((cx - tw / 2 - bb[0], cy - th / 2 - bb[1]), txt, fill=cota_color, font=f)
 
@@ -405,4 +541,5 @@ def generar_croquis_avanzado(d, canvas_w=700, canvas_h=700):
                 acum += f["alto"]
                 yb = y_marco + acum * esc
                 cota_v(ya, yb, x1 + 38, x1 + 4, f"{int(f['alto'])}", f_par, grosor=1)
+    img.info["geometria"] = geo
     return img

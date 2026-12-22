@@ -1,0 +1,20 @@
+/* Presupuestos · grafito, blanco y el amarillo del logo. Letras que Windows ya trae: no se descarga nada. */
+:root {
+  color-scheme: light;
+  --fondo: #f3f4f6; --hoja: #ffffff; --hundido: #f7f8fa; --linea: #e3e6eb; --linea-2: #c9ced6;
+  --tinta: #14171d; --tinta-2: #3d444f; --suave: #5c6470;
+  --grafito: #14171d; --grafito-2: #222832; --sobre-grafito: #e9ebef; --sobre-grafito-2: #a4acb8;
+  --marca: #ffc51f; --marca-viva: #ffb700; --marca-papel: #fff6d9;
+  --bien: #12723f; --bien-papel: #e4f5eb; --ojo: #835200; --ojo-papel: #fff1cf; --mal: #b3261e; --mal-papel: #fdeae8;
+  --marco: #2456a6; --hoja-pieza: #0f766e; --montante: #a34a0b; --junquillo: #7040a8;
+  --i-si: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12.5 9.5 18 20 6.5'/%3E%3C/svg%3E");
+  --i-ojo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.5 2.5 20h19zM12 10v4.5M12 17.2v.1'/%3E%3C/svg%3E");
+  --i-no: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M5.7 18.3 18.3 5.7'/%3E%3C/svg%3E");
+  --i-ventana: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='black' stroke-width='2'%3E%3Crect x='5' y='5' width='38' height='38' rx='2'/%3E%3Cpath d='M24 5v38M9 9h11v30H9zM28 9h11v30H28zM17 23v4M31 23v4'/%3E%3C/svg%3E");
+  --letra: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --rotulo: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --r-s: 8px; --r-m: 12px; --r-l: 18px;
+  --sombra: 0 1px 2px rgb(20 23 29 / .05), 0 8px 24px -12px rgb(20 23 29 / .16);
+  --sombra-alta: 0 2px 4px rgb(20 23 29 / .06), 0 20px 40px -18px rgb(20 23 29 / .30);
+  --suelta: cubic-bezier(.16, 1, .3, 1);
+}

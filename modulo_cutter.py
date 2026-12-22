@@ -4,6 +4,7 @@ MÓDULO CUTTER (clon) - Despiece de perfilería, optimización de corte lineal 1
 comparativa de costes por proveedor e informe PDF profesional.
 """
 import io
+import random
 import os
 import re
 import unicodedata
@@ -17,7 +18,9 @@ from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, Tab
 from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.graphics.shapes import Drawing, Rect, String, Line
 
-from modulo_iwindoor import diseno_de_partida
+from modulo_iwindoor import PARTE_BAJA, diseno_de_partida
+import modulo_series
+from modulo_cuentas import escapar
 
 CATEGORIAS = ["Marco", "Hoja", "Travesaño / Montante", "Junquillo"]
 
@@ -106,14 +109,41 @@ def despiece_partida(p, ref, P):
                     piezas += [_pieza("Hoja", sis, col, ref, f"Hoja {etiqueta} horiz.", hw, "45/45")] * 2
                     piezas += [_pieza("Hoja", sis, col, ref, f"Hoja {etiqueta} vert.", hh, "45/45")] * 2
                     gw, gh = hw - 2 * hv, hh - 2 * hv
-                    if t == "Puerta" and f.get("zocalo"):
-                        piezas.append(_pieza("Travesaño / Montante", sis, col, ref, "Travesaño de hoja (zócalo)", gw, "90/90"))
-                        h_zoc = gh * 0.33
+                    if f.get("zocalo") or f.get("travesano"):
+                        piezas.append(_pieza("Travesaño / Montante", sis, col, ref, "Travesaño de hoja", gw, "90/90"))
+                        h_zoc = gh * PARTE_BAJA
                         junq(gw, gh - h_zoc - mt / 2, "vidrio")
-                        junq(gw, h_zoc - mt / 2, "zócalo")
+                        junq(gw, h_zoc - mt / 2, "zócalo" if f.get("zocalo") else "vidrio bajo")
                     else:
                         junq(gw, gh, "vidrio")
     return [dict(x) for x in piezas]
+
+
+def despiece_medido(p, ref, P):
+    """Despiece con los descuentos de la serie si los hay; si no, el general. Devuelve (piezas, medidas)."""
+    clave, A, H, motivo = modulo_series.clave_partida(p, P["altura_cajon"])
+    serie = modulo_series.buscar(P.get("series") or [], clave) if clave else None
+    if serie is None:
+        texto = motivo or "esta serie no tiene descuentos guardados"
+        return despiece_partida(p, ref, P), {"comprobada": False, "texto": f"cálculo general: {texto}"}
+    ev = modulo_series.evaluar(serie)
+    lista = modulo_series.cortes(serie, A, H)
+    if lista is None:
+        return despiece_partida(p, ref, P), {"comprobada": False, "texto": f"cálculo general: {ev['texto']}"}
+    if any(largo <= 0 for _, largo in lista):
+        return despiece_partida(p, ref, P), {"comprobada": False,
+                                             "texto": "cálculo general: la serie da una pieza sin largo para esta medida"}
+    sis, col = p.get("perfil", "Genérico"), p.get("color", "Blanco")
+    piezas = []
+    for z, largo in lista:
+        if z["categoria"] == "Junquillo" and not P.get("incluir_junquillo", True):
+            continue
+        for _ in range(int(z["uds"])):
+            x = _pieza(z["categoria"], sis, col, ref, z["pieza"], largo, z["angulo"])
+            x["perfil_ref"] = z.get("perfil_ref") or ""
+            piezas.append(x)
+    return piezas, {"comprobada": ev["estado"] == "comprobada", "catalogo": ev["estado"] == "catalogo",
+                    "texto": f"descuentos de la serie: {ev['texto']}"}
 
 
 def despiece_presupuesto(partidas, P):
@@ -121,9 +151,12 @@ def despiece_presupuesto(partidas, P):
     todas, por_partida = [], []
     for i, p in enumerate(partidas, start=1):
         ref = f"V{i}"
-        unidad = despiece_partida(p, ref, P)
+        unidad, medidas = despiece_medido(p, ref, P)
+        if any(x["largo"] <= 0 for x in unidad):
+            unidad = [x for x in unidad if x["largo"] > 0]
+            medidas = {"comprobada": False, "texto": "con estas medidas sale alguna pieza sin largo: no se puede fabricar así"}
         cant = int(p.get("cantidad", 1) or 1)
-        por_partida.append({"ref": ref, "partida": p, "piezas": unidad, "cantidad": cant})
+        por_partida.append({"ref": ref, "partida": p, "piezas": unidad, "cantidad": cant, "medidas": medidas})
         for _ in range(cant):
             todas.extend(dict(x) for x in unidad)
     return todas, por_partida
@@ -174,6 +207,17 @@ def optimizar_grupo(piezas, P):
         restos = [util - b["usado"] for b in bs]
         return (len(bs), -max(restos) if restos else 0)
     barras = min(candidatos, key=clave)
+    # Mínimo teórico: si no se alcanza, se prueban otros órdenes por si sale una barra menos
+    minimo = -(-sum(p["largo"] + kerf for p in normales) // (util + kerf)) if normales else 0
+    if len(barras) > minimo and len(normales) <= 400:
+        azar = random.Random(1)
+        for _ in range(150):
+            orden = sorted(normales, key=lambda x: -x["largo"] * azar.uniform(0.8, 1.2))
+            otra = _empaquetar(orden, util, kerf, True)
+            if clave(otra) < clave(barras):
+                barras = otra
+                if len(barras) <= minimo:
+                    break
     for pz in excedidas:
         barras.append({"piezas": [pz], "usado": pz["largo"], "excede": True})
     for b in barras:
@@ -188,22 +232,26 @@ def optimizar_presupuesto(partidas, P):
     piezas, por_partida = despiece_presupuesto(partidas, P)
     grupos = {}
     for pz in piezas:
-        grupos.setdefault((pz["cat"], pz["sistema"], pz["color"]), []).append(pz)
+        grupos.setdefault((pz["cat"], pz["sistema"], pz["color"], pz.get("perfil_ref", "")), []).append(pz)
     orden = {c: i for i, c in enumerate(CATEGORIAS)}
     resultado = []
-    for (cat, sis, col), lst in sorted(grupos.items(), key=lambda kv: (orden.get(kv[0][0], 9), kv[0][1], kv[0][2])):
+    for (cat, sis, col, pref), lst in sorted(grupos.items(), key=lambda kv: (orden.get(kv[0][0], 9),) + kv[0][1:]):
         barras = optimizar_grupo(lst, P)
         netos = sum(x["largo"] for x in lst) / 1000.0
         brutos = len(barras) * P["largo_barra"] / 1000.0
         resultado.append({
-            "cat": cat, "sistema": sis, "color": col, "piezas": lst, "barras": barras,
+            "cat": cat, "sistema": sis, "color": col, "perfil_ref": pref, "piezas": lst,
+            "nombre": f"{sis} · perfil {pref}" if pref else sis, "barras": barras,
             "n_piezas": len(lst), "n_barras": len(barras), "m_netos": netos, "m_brutos": brutos,
             "aprov": (netos / brutos * 100) if brutos else 0,
             "retal_total": sum(b["retal"] for b in barras) / 1000.0,
             "retales_aprov": [b["retal"] for b in barras if b["retal"] >= P["retal_min"]],
             "excede": any(b["excede"] for b in barras),
         })
-    return {"grupos": resultado, "por_partida": por_partida, "params": dict(P)}
+    de_catalogo = [x["ref"] for x in por_partida if x["medidas"].get("catalogo")]
+    sin_comprobar = [x["ref"] for x in por_partida if not x["medidas"]["comprobada"] and x["ref"] not in de_catalogo]
+    return {"grupos": resultado, "por_partida": por_partida, "params": dict(P), "sin_comprobar": sin_comprobar,
+            "de_catalogo": de_catalogo}
 
 
 def resumen_por_categoria(opt):
@@ -231,9 +279,11 @@ def _norm(s):
 COMODINES = {"", "todos", "todas", "generico", "generica", "cualquiera", "any"}
 
 
-def buscar_tarifa(proveedor, cat, sistema, color):
-    """Devuelve (tarifa, puntuación) más específica o (None, -1)."""
+def buscar_tarifa(proveedor, cat, sistema, color, perfil="", perfiles=()):
+    """Devuelve (tarifa, puntuación) más específica o (None, -1).
+    Manda la referencia del perfil; una tarifa puesta para otro de los `perfiles` no vale para este."""
     mejor, mejor_p = None, -1
+    perfil, perfiles = _norm(perfil), {_norm(x) for x in perfiles} - {""}
     ns, nc = _norm(sistema), _norm(color)
     for t in proveedor.get("tarifas", []):
         if _norm(t.get("categoria")) != _norm(cat):
@@ -244,7 +294,10 @@ def buscar_tarifa(proveedor, cat, sistema, color):
         except (TypeError, ValueError):
             continue
         ts, tc = _norm(t.get("serie")), _norm(t.get("color"))
-        p = 0
+        tr = _norm(t.get("referencia"))
+        if tr in perfiles and tr != perfil:
+            continue
+        p = 4 if tr and tr == perfil else 0
         if ts in COMODINES or str(t.get("serie", "")).strip() == "*":
             p += 0
         elif ts and (ts in ns or ns in ts):
@@ -276,7 +329,8 @@ def comparativa_proveedores(opt, proveedores):
     for prov in proveedores:
         lineas, por_cat, total, faltan = [], {}, 0.0, 0
         for g in opt["grupos"]:
-            t, _ = buscar_tarifa(prov, g["cat"], g["sistema"], g["color"])
+            t, _ = buscar_tarifa(prov, g["cat"], g["sistema"], g["color"], g["perfil_ref"],
+                                 [x["perfil_ref"] for x in opt["grupos"]])
             if t is None:
                 faltan += 1
                 lineas.append({"grupo": g, "tarifa": None, "importe": None})
@@ -443,6 +497,11 @@ def _leyenda(ancho_pt):
 
 
 def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imponible, logo_path=None):
+    meta = {"empresa": datos_factura.get("emisor_nombre", ""), "n_doc": datos_factura.get("n_factura", ""),
+            "cliente": datos_factura.get("cliente_nombre", "")}
+    comparativa = [{**cp, "nombre": cp["nombre"][:28]} for cp in comparativa]
+    datos_factura, partidas, opt, comparativa = (escapar(x) for x in (datos_factura, partidas, opt, comparativa))
+    base_imponible = float(base_imponible or 0)
     buf = io.BytesIO()
     W = A4[0] - 72
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=36, rightMargin=36, topMargin=42, bottomMargin=46,
@@ -519,6 +578,27 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
                             ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     story += [tb, Spacer(1, 12)]
 
+    def aviso_medidas():
+        refs, cat = opt["sin_comprobar"], opt["de_catalogo"]
+        prueba = (f"<b>{', '.join(cat)}: medidas del catálogo del fabricante, sin comprobar en el taller.</b> "
+                  "Cortad y montad antes una ventana de prueba.") if cat else ""
+        if not refs and cat:
+            txt, fondo, borde = prueba, colors.HexColor("#FEF3C7"), colors.HexColor("#92400E")
+        elif refs:
+            txt, fondo, borde = (f"<b>MEDIDAS ORIENTATIVAS: NO CORTAR {', '.join(refs)}</b> sin repasarlas a mano. "
+                                 "Su serie no está comprobada con ventanas ya fabricadas." + (f"<br/>{prueba}" if cat else ""),
+                                 colors.HexColor("#FEE2E2"), RED)
+        else:
+            txt, fondo, borde = ("<b>Medidas de series comprobadas</b> con ventanas ya fabricadas en el taller.",
+                                 GREEN_BG, GREEN)
+        t = Table([[Paragraph(txt, ParagraphStyle("av", parent=st_txt, textColor=borde))]], colWidths=[W])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), fondo), ("BOX", (0, 0), (-1, -1), 1, borde),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 5),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+        return [t, Spacer(1, 8)]
+
+    story += aviso_medidas()
+
     # ---------------- KPIs
     resumen = resumen_por_categoria(opt)
     rc = dict(resumen)
@@ -552,7 +632,7 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
                      c(f"{_fmt(r['retal'])} m", 2), c(f"{_fmt(r['aprov'], 1)} %", 2, True)])
     data.append([c("TOTAL", bold=True), c(sum(r["n_piezas"] for _, r in resumen), 2, True),
                  c(f"{_fmt(tot_net)} m", 2, True), c(tot_bar, 2, True), c(f"{_fmt(tot_bru)} m", 2, True),
-                 c(f"{_fmt(tot_bru - tot_net)} m", 2, True),
+                 c(f"{_fmt(sum(r['retal'] for _, r in resumen))} m", 2, True),
                  c(f"{_fmt((tot_net / tot_bru * 100) if tot_bru else 0, 1)} %", 2, True)])
     story.append(tabla_base(data, [W * .25, W * .1, W * .14, W * .1, W * .14, W * .13, W * .14], total_row=True))
 
@@ -561,7 +641,7 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
     data = [[hd("Tipo"), hd("Sistema / serie"), hd("Acabado"), hd("Piezas", 2), hd("m netos", 2),
              hd("Barras", 2), hd("Aprov.", 2)]]
     for g in opt["grupos"]:
-        data.append([c(f"<font color='{COLOR_CAT[g['cat']][0]}'><b>{g['cat']}</b></font>"), c(g["sistema"]),
+        data.append([c(f"<font color='{COLOR_CAT[g['cat']][0]}'><b>{g['cat']}</b></font>"), c(g["nombre"]),
                      c(g["color"]), c(g["n_piezas"], 2), c(_fmt(g["m_netos"]), 2), c(f"<b>{g['n_barras']}</b>", 2),
                      c(f"{_fmt(g['aprov'], 1)} %", 2)])
     story.append(tabla_base(data, [W * .17, W * .33, W * .18, W * .08, W * .09, W * .07, W * .08]))
@@ -574,13 +654,13 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
     story.append(CondPageBreak(160))
     story.append(Paragraph("2. Comparativa de costes de perfilería por proveedor", st_h2))
     if not comparativa:
-        story.append(Paragraph("No hay catálogos de proveedores cargados. Añádalos en la pestaña "
-                               "<b>Catálogos de Proveedores</b> para obtener el presupuesto de gasto.", st_txt))
+        story.append(Paragraph("No hay catálogos de proveedores cargados. Añádelos en la pestaña "
+                               "<b>Tarifas</b> para obtener el presupuesto de gasto.", st_txt))
     else:
         n = len(comparativa)
         wcat = W * 0.26
         wprov = (W - wcat) / n
-        data = [[hd("Concepto")] + [hd(cp["nombre"][:28], 2) for cp in comparativa]]
+        data = [[hd("Concepto")] + [hd(cp["nombre"], 2) for cp in comparativa]]
         cats_presentes = [cat for cat, _ in resumen]
         for cat in cats_presentes:
             fila = [c(f"<font color='{COLOR_CAT[cat][0]}'><font size='11'>•</font></font>  {cat}")]
@@ -635,7 +715,7 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
             for ln in cp["lineas"]:
                 g, t_ = ln["grupo"], ln["tarifa"]
                 if t_ is None:
-                    data.append([c(g["cat"]), c(f"{g['sistema']}<br/><font color='#64748B'>{g['color']}</font>"),
+                    data.append([c(g["cat"]), c(f"{g['nombre']}<br/><font color='#64748B'>{g['color']}</font>"),
                                  c("<font color='#B91C1C'>Sin tarifa en catálogo</font>"), c("—", 2),
                                  c(f"{g['n_barras']} barras", 2), c("—", 2)])
                     continue
@@ -643,7 +723,7 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
                 ref = f" · Ref. {t_.get('referencia')}" if t_.get("referencia") else ""
                 desc_t = f"{t_.get('serie') or 'Genérica'} · {t_.get('color') or 'Todos'}{ref}"
                 cantidad = f"{g['n_barras']} barras" if es_barra else f"{_fmt(g['m_brutos'])} m"
-                data.append([c(g["cat"]), c(f"{g['sistema']}<br/><font color='#64748B'>{g['color']}</font>"),
+                data.append([c(g["cat"]), c(f"{g['nombre']}<br/><font color='#64748B'>{g['color']}</font>"),
                              c(desc_t), c(f"{_fmt(float(t_.get('precio') or 0))} {t_.get('unidad', '€/m')}", 2),
                              c(cantidad, 2), c(_eur(ln["importe"]), 2, True)])
             data.append([c("Total", bold=True), c(""), c(""), c(""), c(""), c(_eur(cp["total"]), 2, True)])
@@ -662,7 +742,8 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
         p = pp["partida"]
         cab = Paragraph(f"<b>{pp['ref']}</b> — {p.get('concepto', '')}  ·  {int(p.get('ancho', 0))} x "
                         f"{int(p.get('alto', 0))} mm  ·  {p.get('perfil', '')}  ·  {p.get('color', '')}  ·  "
-                        f"<b>Cantidad: {pp['cantidad']}</b>", st_txt)
+                        f"<b>Cantidad: {pp['cantidad']}</b><br/><font color='{'#15803D' if pp['medidas']['comprobada'] else '#92400E' if pp['medidas'].get('catalogo') else '#B91C1C'}'>"
+                        f"{pp['medidas']['texto']}</font>", st_txt)
         data = [[hd("Tipo"), hd("Pieza"), hd("Longitud", 2), hd("Corte", 1), hd("Ud/ventana", 2), hd("Total uds", 2)]]
         for (cat, desc, largo, ang), uds in agrupar_despiece_unidad(pp["piezas"]):
             data.append([c(f"<font color='{COLOR_CAT[cat][0]}'><font size='11'>•</font></font> {cat}"), c(desc), c(f"<b>{largo}</b>", 2),
@@ -674,12 +755,13 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
     # ---------------- PLAN DE CORTE
     story.append(CondPageBreak(220))
     story.append(Paragraph(f"{sec + 1}. Plan de corte barra a barra", st_h2))
+    story += aviso_medidas()
     story.append(_leyenda(W))
     story.append(Spacer(1, 4))
     for g in opt["grupos"]:
         borde, _ = COLOR_CAT.get(g["cat"], ("#334155", ""))
         cab = Paragraph(
-            f"<font color='{borde}'><b>{g['cat'].upper()}</b></font>  ·  {g['sistema']}  ·  {g['color']}  —  "
+            f"<font color='{borde}'><b>{g['cat'].upper()}</b></font>  ·  {g['nombre']}  ·  {g['color']}  —  "
             f"{g['n_barras']} barras  ·  {_fmt(g['m_netos'])} m netos  ·  aprovechamiento {_fmt(g['aprov'], 1)} %",
             st_h3)
         # Agrupar barras idénticas
@@ -706,9 +788,7 @@ def generar_pdf_optimizacion(datos_factura, partidas, opt, comparativa, base_imp
                                    st_small))
         story.append(Spacer(1, 6))
 
-    _CanvasNumerado.meta = {"empresa": datos_factura.get("emisor_nombre", ""),
-                            "n_doc": datos_factura.get("n_factura", ""),
-                            "cliente": datos_factura.get("cliente_nombre", "")}
-    doc.build(story, canvasmaker=_CanvasNumerado)
+    # Una clase por documento: con dos usuarios a la vez no se mezclan las cabeceras
+    doc.build(story, canvasmaker=type("Canvas", (_CanvasNumerado,), {"meta": meta}))
     buf.seek(0)
     return buf.getvalue()

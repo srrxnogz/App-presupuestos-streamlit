@@ -1,6 +1,6 @@
-streamlit
-pillow
-reportlab
-PyMuPDF
-openpyxl
-pandas
+streamlit==1.66.1
+pillow>=13.0.0
+reportlab==5.0.0
+PyMuPDF==1.28.2
+openpyxl==3.1.5
+pandas==3.0.5
