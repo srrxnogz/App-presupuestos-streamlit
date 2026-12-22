@@ -10,6 +10,7 @@ h1, h2, h3 { font-family: var(--rotulo); color: var(--tinta); letter-spacing: -.
 input { font-variant-numeric: tabular-nums; }
 [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: var(--suave); opacity: 1; }
 :focus-visible { outline: 2px solid var(--tinta); outline-offset: 2px; }
+:is([data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"], [data-testid="stSelectbox"] [role="group"]) input:focus-visible { outline: none; }  /* ya se marca la caja entera */
 [data-testid="stSidebar"] :focus-visible { outline-color: var(--marca); }
 
 /* ---------- Menú ---------- */

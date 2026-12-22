@@ -67,13 +67,13 @@ def mostrar():
         df = pd.DataFrame(prov.get("tarifas", []), columns=mc.COLUMNAS_TARIFA)
         df["precio"] = pd.to_numeric(df["precio"], errors="coerce")
         editado = st.data_editor(
-            df, num_rows="dynamic", hide_index=True, width="stretch", key=f"editor_{prov['id']}_{len(df)}",
+            df, num_rows="dynamic", hide_index=True, width="stretch", placeholder="", key=f"editor_{prov['id']}_{len(df)}",
             column_config={
                 "serie": st.column_config.TextColumn("Serie", required=True),
                 "categoria": st.column_config.SelectboxColumn("Pieza", options=mc.CATEGORIAS_TARIFA, required=True),
                 "color": st.column_config.TextColumn("Color"),
                 "unidad": st.column_config.SelectboxColumn("Unidad", options=mc.UNIDADES, required=True),
-                "precio": st.column_config.NumberColumn("Precio (€)", min_value=0.0, step=0.01, required=True),
+                "precio": st.column_config.NumberColumn("Precio", format="euro", min_value=0.0, step=0.01, required=True),
                 "referencia": st.column_config.TextColumn("Referencia")})
         a, b = st.columns(2)
         if a.button("Guardar tarifas", key=f"save_{prov['id']}", type="primary", width="stretch"):

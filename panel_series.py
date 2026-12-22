@@ -53,7 +53,7 @@ def _piezas(serie):
                                                 "perfil_ref", "ajuste"])
     df["ajuste"] = pd.to_numeric(df["ajuste"])
     ed = st.data_editor(
-        df, key=f"piezas_{serie['id']}", num_rows="dynamic", hide_index=True, width="stretch",
+        df, key=f"piezas_{serie['id']}", num_rows="dynamic", hide_index=True, width="stretch", placeholder="",
         column_config={
             "id": None,
             "pieza": st.column_config.TextColumn("Pieza", required=True),
@@ -90,7 +90,7 @@ def _ventanas(serie):
     df["nota"] = df["nota"].astype(str)
     ed = st.data_editor(
         df, key=f"ventanas_{serie['id']}_{'_'.join(cols)}", num_rows="dynamic", hide_index=True,
-        width="stretch",
+        width="stretch", placeholder="",
         column_config={"nota": st.column_config.TextColumn("Trabajo"),
                        "ancho": st.column_config.NumberColumn("Ancho", min_value=1),
                        "alto": st.column_config.NumberColumn("Alto", min_value=1),
@@ -112,12 +112,12 @@ def _resultado(serie):
         texto(f"{ms.nombre_serie(serie)}: {ev['texto']}"))
     if ev["incompletas"]:
         st.caption(f"{ev['incompletas']} ventana(s) sin todas las medidas: no cuentan.")
-    st.caption("Cada ventana se calcula con los descuentos sacados de las demás, no con los suyos.")
+    st.caption("Cada ventana se calcula con los descuentos sacados de las demás, no con los suyos. Bajo cada pieza, la diferencia en mm.")
     if ev["filas"]:
-        st.dataframe(pd.DataFrame([{
-            "Trabajo": f["ventana"].get("nota", ""), "Ancho": f["ventana"]["ancho"], "Alto": f["ventana"]["alto"],
-            "¿Acierta?": "Sí" if f["ok"] else "No",
-            **{f"{k} (dif. mm)": v for k, v in f["diferencias"].items()}} for f in ev["filas"]]),
+        fijas = lambda f: {"Trabajo": f["ventana"].get("nota", ""), "Ancho": f["ventana"]["ancho"], "Alto": f["ventana"]["alto"],
+                           "¿Acierta?": "Sí" if f["ok"] else "No"}
+        st.dataframe(pd.DataFrame([{**fijas(f), **{f"{k} (dif.)" if k in fijas(f) else k: v for k, v in f["diferencias"].items()}}
+                                   for f in ev["filas"]]),
             hide_index=True, width="stretch")
     st.dataframe(pd.DataFrame([{
         "Pieza": z["pieza"],
