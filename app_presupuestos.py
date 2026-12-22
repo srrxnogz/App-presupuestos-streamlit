@@ -13,6 +13,7 @@ import interfaz as ui
 import modulo_acceso
 import modulo_cutter as cutter
 import modulo_datos
+import modulo_ejemplos
 import panel_tarifas
 import panel_ventanas
 from catalogo_opciones import PERFILES
@@ -164,11 +165,20 @@ def _acciones(h, movil):
                   icon=":material/delete:")
 
 
+def _quitar_ejemplos():
+    modulo_ejemplos.quitar()
+    st.session_state.aviso = ("success", "Ejemplos quitados. Los presupuestos se pueden recuperar abajo.")
+
+
 def pagina_historial(movil):
     ui.rotulo("Presupuestos" if movil else "Historial", "" if movil else "Cada presupuesto se guarda aquí solo al generar su PDF.")
     if modulo_acceso.es_publica():
         st.warning("Esta página está abierta: cualquiera con el enlace ve y puede cambiar estos presupuestos. "
                    "Además pueden borrarse al reiniciarse la web: descarga siempre el PDF.")
+    if not movil and modulo_ejemplos.hay():
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption("Los P-DEMO son ejemplos inventados, con su serie y sus tarifas.", width="stretch")
+            st.button("Quitar los ejemplos", key="quitar_ejemplos", type="tertiary", on_click=_quitar_ejemplos)
     lista, anteriores = modulo_datos.cargar_historial(), modulo_datos.versiones_anteriores()
     busca = st.text_input("Buscar", key="hist_buscar", max_chars=80, live="300ms", label_visibility="collapsed",
                           placeholder="Buscar por cliente o número",
@@ -438,6 +448,11 @@ def main():
     ui.estilo()
     modulo_acceso.exigir()
     movil = ui.en_movil()
+    if modulo_acceso.es_publica():
+        try:
+            modulo_ejemplos.cargar()
+        except (OSError, ValueError, sqlite3.Error):
+            pass  # sin ejemplos se trabaja igual; si el historial está mal, lo dice más abajo
     preparar(movil)
     s = st.session_state
     if movil and s.pagina not in PAGINAS_MOVIL:

@@ -153,6 +153,9 @@ class Catalogos(Base):
 
 
 class Pantalla(Base):
+    def _b(self, a, k):
+        a.button(key=k).click().run(); self.assertFalse(a.exception, a.exception); return a
+
     def _app(self):
         from streamlit.testing.v1 import AppTest
         return AppTest.from_file(os.path.join(RAIZ, "app_presupuestos.py"), default_timeout=90)
@@ -172,6 +175,24 @@ class Pantalla(Base):
         a = self._app().run(); a.button(key="ir_Series").click().run()
         a.button(key="serie_crear").click().run(); self.assertFalse(a.exception, a.exception)
         self.assertEqual(len(md.leer_json("series.json", [])), 1)
+
+    def test_ejemplos_solo_en_la_pagina_abierta(self):
+        import modulo_catalogos, modulo_cutter, modulo_ejemplos as ej, modulo_iwindoor as iw
+        a = self._app().run(); self.assertEqual((md.cargar_historial(), a.session_state.partidas), ([], []))
+        md.guardar_json("cache_presupuesto.json", {"partidas": [PARTIDA], "datos_factura": {"cliente_nombre": "Lo mío"}})
+        with mock.patch.dict(os.environ, {"APP_LOCAL": ""}):
+            a = self._app().run(); self.assertFalse(a.exception, a.exception)
+            self.assertEqual((a.session_state.d_cliente_nombre, len(md.cargar_historial())), ("Lo mío", 3))
+            for h in md.cargar_historial():
+                for p in h["partidas"]: self.assertEqual(iw.validar_diseno(iw.diseno_de_partida(p)), [])
+                self._b(a, "ir_Historial"); self._b(a, f"hist_abrir_{h['id']}"); self._b(a, "ir_Taller")
+            self.assertEqual([ms.evaluar(s)["estado"] for s in ms.cargar_series() if s["perfil"] == ej.SERIE], ["comprobada"])
+            opt = modulo_cutter.optimizar_presupuesto(ej.presupuestos()[0][4], {**mc.PARAMS_DEFECTO, "series": ms.cargar_series()})
+            self.assertEqual(opt["sin_comprobar"], [])
+            self.assertTrue(all(x["completo"] for x in mc.comparativa_proveedores(opt, modulo_catalogos.cargar_catalogos())))
+            self._b(a, "ir_Historial"); self._b(a, "quitar_ejemplos"); self.assertEqual(md.cargar_historial(), [])
+            b = self._app().run(); self.assertEqual(md.cargar_historial(), []); self.assertFalse(b.exception)
+        self.assertFalse(any(s["perfil"] == ej.SERIE for s in ms.cargar_series()))
 
     def test_abierta_sin_clave_puesta(self):
         import modulo_acceso as ma
