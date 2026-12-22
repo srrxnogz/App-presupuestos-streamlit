@@ -416,11 +416,11 @@ def _dibujo():
 
 def editor_de_ventana():
     s = st.session_state
-    a, b = st.columns([4, 1], vertical_alignment="center")
+    a, b = st.columns([2.6, 1], vertical_alignment="center")
     with a:
         ui.rotulo("Ventana nueva" if s.editando is None else f"Ventana V{s.editando + 1}",
                   "" if s.editando is None else s.partidas[s.editando]["concepto"])
-    b.button("Volver sin guardar", key="cancelar_ventana", width="stretch", on_click=_terminar, icon=":material/arrow_back:")
+    b.button("Descartar", key="cancelar_ventana", width="stretch", on_click=_terminar, icon=":material/arrow_back:")
     izq, der = st.columns([1.25, 1], gap="medium")
     with izq:
         _dibujo()

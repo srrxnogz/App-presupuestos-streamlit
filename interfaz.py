@@ -21,7 +21,7 @@ def texto(x):
 
 
 @st.cache_data(show_spinner=False)
-def _css(_version):
+def _css(version):  # sin guion bajo delante: Streamlit no miraría si ha cambiado
     partes = []
     for f in ("tokens.css", "app.css"):
         with open(os.path.join(APP_DIR, "estilo", f), encoding="utf-8") as x:
@@ -30,7 +30,7 @@ def _css(_version):
 
 
 def estilo():
-    st.html(f"<style>{_css(os.path.getmtime(os.path.join(APP_DIR, 'estilo', 'app.css')))}</style>")
+    st.html(f"<style>{_css(tuple(os.path.getmtime(os.path.join(APP_DIR, 'estilo', f)) for f in ('tokens.css', 'app.css')))}</style>")
 
 
 def en_movil():

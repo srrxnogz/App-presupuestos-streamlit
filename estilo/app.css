@@ -133,6 +133,12 @@ dl.cuentas { display: grid; gap: 8px; margin: 0; padding: 14px 0; border-block: 
 .dinero { text-align: right; font: 650 1.15rem var(--rotulo); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 1100px) { [data-testid="stMainBlockContainer"] { padding-inline: 28px; } .cifras strong { font-size: 1.6rem; } .cifras div { padding: 0 16px; } }
+@media (max-width: 960px) {
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] .st-key-resumen), [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] .st-key-escena) { flex-wrap: wrap; }
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] .st-key-resumen) > [data-testid="stColumn"], [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] .st-key-escena) > [data-testid="stColumn"] { position: static; width: 100%; min-width: 100%; flex: 1 1 100%; }
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > * > [class*="st-key-tarjeta_"]) { flex-wrap: wrap; }
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > * > [class*="st-key-tarjeta_"]) > [data-testid="stColumn"] { min-width: 230px; flex: 1 1 230px; }
+}
 @media (max-width: 640px) {
   [data-testid="stMainBlockContainer"] { padding: 56px 16px 72px; }
   [data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] .st-key-resumen), [data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] .st-key-escena) { position: static; }
